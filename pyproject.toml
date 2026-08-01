@@ -1,0 +1,64 @@
+[project]
+name = "pico-adventures"
+version = "0.1.0"
+description = ""
+authors = [
+    {name = "ILoveCode",email = "juliustim@proton.me"}
+]
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "ruff (>=0.15.13,<0.16.0)",
+    "mpremote (>=1.28.0,<2.0.0)",
+    "pytest (>=9.0.3,<10.0.0)",
+    "mypy (>=2.1.0,<3.0.0)",
+    "micropython-rp2-stubs (>=1.28.0.post3,<2.0.0)"
+]
+
+
+[tool.uv]
+package = false
+
+[tool.mypy]
+python_version = "3.12"
+mypy_path = "typings"  # or wherever the stubs land
+
+[[tool.mypy.overrides]]
+module = ["machine", "utime", "mip", "ulab.*"]
+ignore_missing_imports = true
+
+[tool.ruff]
+target-version = "py312"  # closest syntactically to MicroPython
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "UP",  # pyupgrade — catches modern syntax
+    "S",   # flake8-bugbear security
+    "G",   # flake8-logging
+    "D",   # pydocstyle
+]
+ignore = [
+    # MicroPython-specific ignores
+    "S311",   # random isn't cryptographically weak in embedded context
+    "UP035",  # some typing backports don't exist in MicroPython
+    "D203",   # conflicts with D211
+    "D213",   # conflicts with D212
+]
+
+[tool.ruff.lint.per-file-ignores]
+"pico/**" = [
+    "F401",   # imports may be side-effect only on MicroPython
+    "UP",     # avoid suggesting CPython-only modern syntax
+    "S101",   # assert is fine on embedded
+]
+"tests/**" = [
+    "S101",   # assert is expected in tests
+    "D",      # no docstrings needed in tests
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
