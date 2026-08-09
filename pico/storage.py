@@ -2,16 +2,15 @@
 Handels the storgae of Data on the micro SD-Card
 """
 
-import os
 import json
+import os
 import time
 from builtins import str
-from micropython import const
-import sd_driver
-from config import SD_MOUNT_POINT, LOG_DIR, LOG_ROTATE_BYTES, flush_policy
-
 from types import TracebackType
 
+import sd_driver
+from config import LOG_DIR, LOG_ROTATE_BYTES, SD_MOUNT_POINT, flush_policy
+from micropython import const
 
 _EEXIST: int = const(17)
 
@@ -104,11 +103,19 @@ class Storage:
         return LOG_DIR + "/00000.jsonl"
 
     def _flush_if_due(self) -> bool:
+        """Flushes the log file if it is due to be flushed.
 
+        Either because of the amount of records or time since the last flush.
+        Does not contain a try-except block because of performance reasons.
+
+        :return: True if the log file was flushed, False otherwise.
+        :rtype: bool
+        """
         current_flush_policy = flush_policy(self.uplink_status)
-        if self._records_since_last_flush >= current_flush_policy[0] or \
-                time.time() - self._last_flush_time >= current_flush_policy[1]:
-
+        if (
+            self._records_since_last_flush >= current_flush_policy[0]
+            or time.time() - self._last_flush_time >= current_flush_policy[1]
+        ):
             try:
                 self._log_file.flush()
                 self._records_since_last_flush = 0
@@ -119,7 +126,13 @@ class Storage:
 
         return False
 
+    def _rotate_if_needed(self):
+        pass
+
     def _drain_buffer(self):
+        pass
+
+    def _emit(self, record):
         pass
 
     def _write(self, record: dict):
@@ -128,23 +141,18 @@ class Storage:
                 self._log_file.write(json.dumps(record) + "\n")
             except OSError:
                 self._state = DEGRADED
-            self._records_since_last_flush= +1
-            self._flush_if_due()
-
-
+            self._records_since_last_flush += 1
+            if self._flush_if_due():
+                self._rotate_if_needed()
 
         # not an else statement to catch possible degradation above
         if self._state != MOUNTED:
             self._buffer.append(record)
 
-
-
-
-
+        self._emit(record)
 
     def _write_line(self, record: dict) -> None:
         self._log_file.write(json.dumps(record) + "\n")
-
 
     # State
     @property
@@ -219,4 +227,3 @@ class Storage:
 
     def remount(self):
         return False
-

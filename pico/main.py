@@ -1,7 +1,6 @@
 import config
 import wifi_helper
 
-
 print("awake\n")
 # =====================================================================
 # WLAN Setup

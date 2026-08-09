@@ -1,9 +1,9 @@
+import gc
+import time
+
 import dht
 import machine
-import time
-import gc
 from config import DHT22_PIN_ID
-
 
 security_sensor = dht.DHT22(machine.Pin(DHT22_PIN_ID))
 

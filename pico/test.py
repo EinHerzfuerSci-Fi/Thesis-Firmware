@@ -1,5 +1,6 @@
-from machine import Pin
 import time
+
+from machine import Pin
 
 miso = Pin(12, Pin.IN, Pin.PULL_UP)  # DO from card
 print("MISO idle:", miso.value())  # expect 1

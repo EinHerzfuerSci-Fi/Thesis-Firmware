@@ -28,7 +28,6 @@ def load_secrets(file: str = SECRETS_FILE) -> dict:
     :param file:
     :return: None
     """
-
     try:
         with open(file) as f:
             return json.load(f)
