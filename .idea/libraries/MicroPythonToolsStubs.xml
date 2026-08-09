@@ -1,0 +1,10 @@
+<component name="libraryTable">
+  <library name="MicroPythonToolsStubs" type="python">
+    <CLASSES>
+      <root url="file://$USER_HOME$/Library/Application Support/micropython-tools-jetbrains/stubs/micropython-rp2-rpi_pico2_w-stubs_1.28.0" />
+      <root url="file://$USER_HOME$/Library/Application Support/micropython-tools-jetbrains/stubs/micropython-rp2-rpi_pico2_w-stubs_1.28.0/stdlib" />
+    </CLASSES>
+    <JAVADOC />
+    <SOURCES />
+  </library>
+</component>

@@ -22,19 +22,28 @@ print("alive")
 
 
 try:
-    # Init SPI communication. The SDCard driver re-initialises the bus at the
-    # given baudrate, so pass SD_SPI_BAUDRATE_HZ to the SDCard constructor.
+    # Bare microSD adapters have no pull-ups, so MISO floats between
+    # transactions; pull it up internally. This must happen BEFORE the SPI
+    # constructor: Pin(..., Pin.IN, ...) sets the pin's function to SIO, which
+    # disconnects SPI1 RX from the pad, and spi.init() never restores it.
+    # Claiming the pin for SPI afterwards leaves the pad's pull-up untouched.
+    miso = Pin(SD_PIN_MISO, Pin.IN, Pin.PULL_UP)
+
+    # Init SPI communication. The SDCard driver drops to 100 kHz to initialise
+    # the card, then re-initialises the bus at the baudrate passed to its own
+    # constructor, so the baudrate here only applies up to that handover.
     spi = SPI(
         SD_SPI_ID,
+        baudrate=SD_SPI_BAUDRATE_HZ,
+        polarity=0,
+        phase=0,
         sck=Pin(SD_PIN_SCK),
         mosi=Pin(SD_PIN_MOSI),
-        miso=Pin(SD_PIN_MISO),
+        miso=miso,
     )
-    cs = Pin(SD_PIN_CS, Pin.OUT)
-
-    # Bare microSD adapters have no pull-ups. Enable the RP2040's internal
-    # pull-up so MISO idles HIGH, which lets the card respond to CMD0.
-    Pin(SD_PIN_MISO, Pin.IN, Pin.PULL_UP)
+    # Idle CS high so the card is never selected before init_card() drives the
+    # 74+ warm-up clocks that the SD spec requires with CS deasserted.
+    cs = Pin(SD_PIN_CS, Pin.OUT, value=1)
 
     sd = sdcard.SDCard(spi, cs, baudrate=SD_SPI_BAUDRATE_HZ)
     print("initialized")
