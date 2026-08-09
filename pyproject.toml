@@ -3,9 +3,11 @@ name = "pico-adventures"
 version = "0.1.0"
 description = ""
 authors = [
-    {name = "ILoveCode",email = "juliustim@proton.me"}
+    {name = "Julius Tim Welscheit",email = "juliustim@proton.me"}
 ]
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "pico/lib/LICENSE-micropython-lib"]
 requires-python = ">=3.12"
 dependencies = [
     "ruff (>=0.15.13,<0.16.0)",
