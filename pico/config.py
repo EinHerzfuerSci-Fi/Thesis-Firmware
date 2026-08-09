@@ -51,7 +51,8 @@ BATTERY_POWERED = False
 # Wi-Fi
 # =====================================================================
 
-def _load_known_networks(secrets:dict) -> list:
+
+def _load_known_networks(secrets: dict) -> list:
 
     networks = secrets.get("wifi")
     if networks:
@@ -59,6 +60,7 @@ def _load_known_networks(secrets:dict) -> list:
     else:
         print("WARNING: No WiFi networks could be loaded from file.")
         return []
+
 
 # The strongest visible network will be loaded first.
 # Pie Pico 2W does not support multiple simultaneous Wi-Fi Connections.
@@ -100,6 +102,11 @@ def _get_default_device_name() -> str:
 # overridden by setting this variable in secrets.json.
 DEVICE_NAME = _secrets.get("device_name") or _get_default_device_name()
 
+# Master switch for the MQTT uplink. When False the device never connects to a
+# broker and never publishes, so the SD card is the only copy of the data and
+# the offline flush policy below applies at all times.
+MQTT_ENABLED = True
+
 # Fallback if Wi-Fi entry ommits it.
 MQTT_BROKER_DEFAULT = _secrets.get("mqtt_broker") or "192.168.0.118"
 
@@ -112,7 +119,8 @@ MQTT_KEEPALIVE = 60
 MQTT_TOPIC_PREFIX = f"platform/{DEVICE_NAME}"
 MQTT_CLIENT_ID = DEVICE_NAME
 
-def broker_for(net:dict) -> str:
+
+def broker_for(net: dict) -> str:
     """
     Returns the broker address configured for a given network entry.
 
@@ -163,3 +171,53 @@ SD_SPI_BAUDRATE_HZ = (
     1_000_000  # start low; can raise once wiring is verified (up to ~20-25 MHz)
 )
 SD_MOUNT_POINT = "/sd"
+
+# =====================================================================
+# Data Logging
+# =====================================================================
+
+# Flush policy for the record log. file.flush() maps to the FatFs f_sync(),
+# which pushes the dirty data sector and updates the directory entry, so one
+# flush costs one to three block writes. Whichever bound is reached first
+# triggers the flush: the record count bounds write amplification, the time
+# bound keeps a stalled sampler from leaving records unflushed indefinitely.
+
+# While the uplink is up an unflushed record is only lost if power fails AND
+# the uplink was down, so this window can be wide.
+LOG_FLUSH_RECORDS_ONLINE = 10
+LOG_FLUSH_SECONDS_ONLINE = 60
+
+# With the uplink down the card holds the only copy, so the window tightens.
+# Four records is roughly one 512 byte sector at the sizes we write; flushing
+# more often only rewrites the same partially filled sector, and every flush is
+# another window in which a power cut can land mid-update to the FAT.
+LOG_FLUSH_RECORDS_OFFLINE = 4
+LOG_FLUSH_SECONDS_OFFLINE = 30
+
+# RAM ring buffer held while the card is unavailable. It only carries data when
+# the card and the uplink are down at the same time, and it is replayed into the
+# log once the card returns so the backup has no hole where the card was absent.
+# Sized in minutes because that is the guarantee we reason about; deriving the
+# record count keeps that guarantee honest if SAMPLE_INTERVAL changes.
+LOG_BUFFER_MINUTES = 15
+LOG_BUFFER_RECORDS = LOG_BUFFER_MINUTES * 60 // SAMPLE_INTERVAL
+
+# On device log location and the size at which a file is rotated.
+LOG_DIR = SD_MOUNT_POINT + "/log"
+LOG_ROTATE_BYTES = 20_000
+
+
+def flush_policy(uplink_up: bool) -> tuple:
+    """
+    Returns the flush thresholds that apply for the current uplink state.
+
+    With MQTT_ENABLED set to False the card is always the only copy of the
+    data, so the offline policy applies regardless of the argument.
+
+    :param uplink_up: Whether records are currently reaching the broker
+    :return: Tuple of (record count, seconds) after which to flush
+    :rtype: tuple
+    """
+    if MQTT_ENABLED and uplink_up:
+        return LOG_FLUSH_RECORDS_ONLINE, LOG_FLUSH_SECONDS_ONLINE
+    return LOG_FLUSH_RECORDS_OFFLINE, LOG_FLUSH_SECONDS_OFFLINE

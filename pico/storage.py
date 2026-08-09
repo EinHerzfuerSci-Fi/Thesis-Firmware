@@ -1,0 +1,222 @@
+"""
+Handels the storgae of Data on the micro SD-Card
+"""
+
+import os
+import json
+import time
+from builtins import str
+from micropython import const
+import sd_driver
+from config import SD_MOUNT_POINT, LOG_DIR, LOG_ROTATE_BYTES, flush_policy
+
+from types import TracebackType
+
+
+_EEXIST: int = const(17)
+
+# =====================================================================
+# States
+# =====================================================================
+
+UNMOUNTED: int = const(0)
+MOUNTED: int = const(1)
+DEGRADED: int = const(2)
+
+_STATE_NAMES = {
+    UNMOUNTED: "UNMOUNTED",
+    MOUNTED: "MOUNTED",
+    DEGRADED: "DEGRADED",
+}
+
+# =====================================================================
+# Storage Class
+# =====================================================================
+
+
+class Storage:
+    """
+    Class that handles the on device Storage to the SD-Card and RAM Buffer.
+    """
+
+    def __init__(
+        self,
+        driver=sd_driver.SDCard,
+        mount_point: str = SD_MOUNT_POINT,
+        on_Event: bool = True,
+    ):
+        self._driver = driver
+        self._mount_point: str = mount_point
+        self._on_Event: bool = on_Event
+
+        self.uplink_status = False
+        """Status of the MQTT Uplink."""
+
+        self._state: int = UNMOUNTED
+        self._card = None
+        self._log_file = None
+        """Python Object that represents the log file"""
+        self._log_path: str | None = None
+        """Path to the log file. Given as a string."""
+
+        self._buffer: list = []
+        """Buffer for the data and most telemetry data."""
+        self._err_buffer: list = []
+        """Small Buffer for Error messages."""
+
+        self._records_since_last_flush: int = 0
+        self._last_flush_time: int = time.time()
+        self._last_err: str | None = None
+        self._last_err_repeats: int = 0
+
+    # Class Lifecycle functions
+    def __enter__(self):
+        self.mount()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.unmount()
+        return False  # to never suppress exceptions here
+
+    # Class reports
+    def __repr__(self) -> str:
+        return "<Storage {} mount_point={}>".format(
+            _STATE_NAMES[self._state], self._mount_point
+        )
+
+    # Helper functions
+    @staticmethod
+    def _ensure_log_dir(self):
+        try:
+            os.mkdir(LOG_DIR)
+        except OSError as e:
+            if e.args[0] != _EEXIST:
+                raise
+
+    @staticmethod
+    def _next_log_path(self) -> str:
+        names = sorted(n for n in os.listdir(LOG_DIR) if n.endswith(".jsonl"))
+        if names:
+            newest = LOG_DIR + "/" + names[-1]
+            if os.stat(newest)[6] < LOG_ROTATE_BYTES:
+                return newest
+            return LOG_DIR + "/{:05d}.csv".format(int(names[-1][:5]) + 1)
+        return LOG_DIR + "/00000.jsonl"
+
+    def _flush_if_due(self) -> bool:
+
+        current_flush_policy = flush_policy(self.uplink_status)
+        if self._records_since_last_flush >= current_flush_policy[0] or \
+                time.time() - self._last_flush_time >= current_flush_policy[1]:
+
+            try:
+                self._log_file.flush()
+                self._records_since_last_flush = 0
+                self._last_flush_time = time.time()
+                return True
+            except OSError:
+                self._state = DEGRADED
+
+        return False
+
+    def _drain_buffer(self):
+        pass
+
+    def _write(self, record: dict):
+        if self._state == MOUNTED:
+            try:
+                self._log_file.write(json.dumps(record) + "\n")
+            except OSError:
+                self._state = DEGRADED
+            self._records_since_last_flush= +1
+            self._flush_if_due()
+
+
+
+        # not an else statement to catch possible degradation above
+        if self._state != MOUNTED:
+            self._buffer.append(record)
+
+
+
+
+
+
+    def _write_line(self, record: dict) -> None:
+        self._log_file.write(json.dumps(record) + "\n")
+
+
+    # State
+    @property
+    def state(self) -> int:
+        """
+        Property that returns the current state of the SD-Card.
+        :return: state
+        :rtype: int
+        """
+        return self._state
+
+    @property
+    def state_name(self) -> str:
+        """
+        Property that returns the current name of the state of the SD-Card.
+        :return: state_name
+        :rtype: str
+        """
+        return _STATE_NAMES[self._state]
+
+    # SD Card Lifecycle functions
+
+    def mount(self) -> bool:
+        """
+        Attempts to mount the file system by initializing the driver with the
+        specified mount point. Updates the state to indicate success or failure.
+
+        If the file system is already in a mounted state, it returns immediately
+        with a success status.
+
+        :return: True if the file system is successfully mounted, False if the
+            operation fails.
+        :rtype: bool
+        """
+        if self._state == MOUNTED:
+            return True
+
+        try:
+            self._card = self._driver(self._mount_point)
+        except OSError:
+            self._state = DEGRADED
+            return False
+
+        try:
+            self._ensure_log_dir()
+            self._log_path = self._next_log_path()
+            self._log_file = open(self._log_path, "a")
+        except OSError:
+            self._driver.unmount(self._mount_point)
+            self._log_file = None
+            self._log_path = None
+            self._state = DEGRADED
+            return False
+
+        self._state = MOUNTED
+        self._drain_buffer()
+        return True
+
+    def unmount(self) -> bool:
+        if self._state == UNMOUNTED:
+            return True
+
+        clean_close: bool = True
+
+        if self._log_file is not None:
+            try:
+                self._log_file.flush()
+            except OSError:
+                clean_close = False
+
+        return clean_close
+
+    def remount(self):
+        return False
+

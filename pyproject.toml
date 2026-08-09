@@ -32,6 +32,11 @@ ignore_missing_imports = true
 [tool.ruff]
 target-version = "py312"  # closest syntactically to MicroPython
 
+# Vendored third-party code. Excluded so a --fix or a formatter run cannot
+# modify it: pico/lib/sdcard.py is distributed under upstream's MIT licence
+# with a header stating it is unmodified, and that claim has to stay true.
+extend-exclude = ["pico/lib"]
+
 [tool.ruff.lint]
 select = [
     "E",   # pycodestyle errors
