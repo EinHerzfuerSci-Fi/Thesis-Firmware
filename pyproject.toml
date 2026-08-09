@@ -48,7 +48,9 @@ ignore = [
     "S311",   # random isn't cryptographically weak in embedded context
     "UP035",  # some typing backports don't exist in MicroPython
     "D203",   # conflicts with D211
-    "D213",   # conflicts with D212
+    # Docstrings here open with a newline and put the summary on the second
+    # line, which is D213. D212 is its mutually exclusive twin, so it goes.
+    "D212",   # conflicts with D213, the style actually used in this repo
 ]
 
 [tool.ruff.lint.per-file-ignores]
