@@ -9,7 +9,13 @@ from builtins import str
 from types import TracebackType
 
 import sd_driver
-from config import LOG_DIR, LOG_ROTATE_BYTES, SD_MOUNT_POINT, flush_policy
+from config import (
+    LOG_DIR,
+    LOG_ROTATE_BYTES,
+    SD_MOUNT_POINT,
+    flush_policy,
+    ERR_BUFFER_RECORDS,
+)
 from micropython import const
 
 _EEXIST: int = const(17)
@@ -66,7 +72,6 @@ class Storage:
         self._records_since_last_flush: int = 0
         self._last_flush_time: int = time.time()
         self._last_err: str | None = None
-        self._last_err_repeats: int = 0
 
     # Class Lifecycle functions
     def __enter__(self):
@@ -102,11 +107,68 @@ class Storage:
             return LOG_DIR + "/{:05d}.csv".format(int(names[-1][:5]) + 1)
         return LOG_DIR + "/00000.jsonl"
 
+    def _record_error(self, reason: str, error_code: int) -> None:
+        """
+        Records an error event with associated reason, error code, and metadata.
+
+        This method logs error details and emits every error record. It maintains a buffer
+        of recent error records and ensures deduplication of consecutive identical errors
+        in the buffer.
+        If the buffer limit is exceeded, the oldest record is removed.
+
+        :param reason: A string describing the reason for the error.
+        :param error_code: A numerical code representing the error type.
+        :return: None
+        """
+
+        error_key = "{}:{}".format(reason, error_code)
+        error_record: dict = {
+            "ts": time.time(),
+            "lvl": "err",
+            "reason": reason,
+            "code": error_code,
+            "state": self._state,
+        }
+        self._emit(error_record)
+        if self._last_err != error_key:
+            # The error buffer lifes in the RAM, therefore it needs to be kept small
+            # Because of this repeated errors are not logged in it.
+            self._last_err = error_key
+            if len(self._err_buffer) >= ERR_BUFFER_RECORDS:
+                self._err_buffer.pop(0)
+            self._err_buffer.append(error_record)
+
+    def _degrade(self, reason: str, error_code: int) -> None:
+        """
+        Single point of changing the state to DEGRADED in this class.
+
+        :param reason: why the degradation happened
+        :param error_code: what error code was returned
+        :return: None
+        """
+        if self._state != DEGRADED:
+            self._state = DEGRADED
+            # trying to close the log file
+            if self._log_file is not None:
+                try:
+                    self._log_file.close()
+                except OSError:
+                    # This error is ignored, because of the position of this
+                    # function in the an error lifecycle
+                    pass
+
+            # releasing the sd-card objects
+            self._driver.unmount(self._mount_point)
+            self._log_file = None
+            self._log_path = None
+            self._card = None
+
+        self._record_error(reason, error_code)
+
     def _flush_if_due(self) -> bool:
         """Flushes the log file if it is due to be flushed.
 
         Either because of the amount of records or time since the last flush.
-        Does not contain a try-except block because of performance reasons.
 
         :return: True if the log file was flushed, False otherwise.
         :rtype: bool
@@ -116,13 +178,10 @@ class Storage:
             self._records_since_last_flush >= current_flush_policy[0]
             or time.time() - self._last_flush_time >= current_flush_policy[1]
         ):
-            try:
-                self._log_file.flush()
-                self._records_since_last_flush = 0
-                self._last_flush_time = time.time()
-                return True
-            except OSError:
-                self._state = DEGRADED
+            self._log_file.flush()
+            self._records_since_last_flush = 0
+            self._last_flush_time = time.time()
+            return True
 
         return False
 
@@ -136,23 +195,23 @@ class Storage:
         pass
 
     def _write(self, record: dict):
+        pe: str = "write"  # possible error
         if self._state == MOUNTED:
             try:
                 self._log_file.write(json.dumps(record) + "\n")
-            except OSError:
-                self._state = DEGRADED
-            self._records_since_last_flush += 1
-            if self._flush_if_due():
+                self._records_since_last_flush += 1
+                pe = "flush"
+                self._flush_if_due()
+                pe = "rotate"
                 self._rotate_if_needed()
+            except OSError as e:
+                self._degrade(pe, e.args[0] if e.args else 0)
 
         # not an else statement to catch possible degradation above
         if self._state != MOUNTED:
             self._buffer.append(record)
 
         self._emit(record)
-
-    def _write_line(self, record: dict) -> None:
-        self._log_file.write(json.dumps(record) + "\n")
 
     # State
     @property
