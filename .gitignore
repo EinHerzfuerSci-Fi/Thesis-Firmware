@@ -217,3 +217,4 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 pico/secrets.json
+pico/lib/aht20_f_driver.py
