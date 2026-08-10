@@ -6,7 +6,6 @@ import json
 import os
 import time
 from builtins import str
-from types import TracebackType
 
 import sd_driver
 from config import (
@@ -46,7 +45,7 @@ class Storage:
 
     def __init__(
         self,
-        driver=sd_driver.SDCard,
+        driver=sd_driver,
         mount_point: str = SD_MOUNT_POINT,
         on_Event: bool = True,
     ):
@@ -90,7 +89,7 @@ class Storage:
 
     # Helper functions
     @staticmethod
-    def _ensure_log_dir(self):
+    def _ensure_log_dir():
         try:
             os.mkdir(LOG_DIR)
         except OSError as e:
@@ -98,7 +97,7 @@ class Storage:
                 raise
 
     @staticmethod
-    def _next_log_path(self) -> str:
+    def _next_log_path() -> str:
         names = sorted(n for n in os.listdir(LOG_DIR) if n.endswith(".jsonl"))
         if names:
             newest = LOG_DIR + "/" + names[-1]
@@ -188,17 +187,56 @@ class Storage:
     def _rotate_if_needed(self):
         pass
 
-    def _drain_buffer(self):
-        pass
 
     def _emit(self, record):
-        pass
+        # temporary implementation
+        print(record)
+    
+    def _write_line(self, record: dict):
+        self._log_file.write(json.dumps(record) + "\n")
 
+    def _drain_buffers(self) -> bool:
+        """
+        Replays both RAM buffers into the log file and clears them.
+
+        :return: True if both buffers reached the card, False on degradation
+        :rtype: bool
+        """
+        if self._state != MOUNTED:
+            return False
+
+        if not self._buffer and not self._err_buffer:
+            return True
+
+        try:
+            for record in self._err_buffer:
+                self._write_line(record)
+            for record in self._buffer:
+                self._write_line(record)
+            self._log_file.flush()
+        except OSError as e:
+            self._degrade("drain", e.args[0] if e.args else 0)
+            return False
+
+        self._err_buffer = []
+        self._buffer = []
+        self._records_since_last_flush = 0
+        self._last_flush_time = time.time()
+        return True
+
+
+    
     def _write(self, record: dict):
+        """
+        Core write logic function. That handles writing to the SD-Card and RAM buffer.
+
+        :param record:
+        :return: None
+        """
         pe: str = "write"  # possible error
         if self._state == MOUNTED:
             try:
-                self._log_file.write(json.dumps(record) + "\n")
+                self._write_line(record)
                 self._records_since_last_flush += 1
                 pe = "flush"
                 self._flush_if_due()
@@ -250,27 +288,38 @@ class Storage:
             return True
 
         try:
-            self._card = self._driver(self._mount_point)
-        except OSError:
-            self._state = DEGRADED
+            self._card = self._driver.mount(self._mount_point)
+        except OSError as e:
+            self._degrade("mounting", e.args[0] if e.args else 0)
             return False
-
+        pe = "path_assigning"
         try:
             self._ensure_log_dir()
             self._log_path = self._next_log_path()
+            pe = "open_file"
             self._log_file = open(self._log_path, "a")
-        except OSError:
-            self._driver.unmount(self._mount_point)
-            self._log_file = None
-            self._log_path = None
-            self._state = DEGRADED
+        except OSError as e:
+            self._degrade(pe , e.args[0] if e.args else 0)
             return False
 
         self._state = MOUNTED
-        self._drain_buffer()
+        # Reset of last error as we are in a good state again and
+        # to allow the same error to be reported again.
+        self._last_err = None
+        self._drain_buffers()
         return True
 
     def unmount(self) -> bool:
+        """
+        Closes the log file and releases the card so nothing else can touch it.
+
+        Runs to completion whatever fails on the way: a half-released card
+        leaves the mount point in the VFS, and every later walk of the
+        filesystem then blocks on a card nobody owns.
+
+        :return: True if the card was released cleanly, False otherwise
+        :rtype: bool
+        """
         if self._state == UNMOUNTED:
             return True
 
@@ -279,8 +328,20 @@ class Storage:
         if self._log_file is not None:
             try:
                 self._log_file.flush()
-            except OSError:
+                self._log_file.close()
+            except OSError as e:
                 clean_close = False
+                self._record_error("unmount_close", e.args[0] if e.args else 0)
+
+        if not self._driver.unmount(self._mount_point):
+            clean_close = False
+
+        self._log_file = None
+        self._log_path = None
+        self._card = None
+        self._state = UNMOUNTED
+        # Reset so the same error can be reported again after a remount.
+        self._last_err = None
 
         return clean_close
 
