@@ -155,6 +155,24 @@ SAMPLE_INTERVAL = 5  # Seconds
 
 DHT22_PIN_ID = 21
 
+# DS18B20
+
+# 1-Wire data line. Needs an external 4.7 kOhm pull-up to 3V3; the internal
+# pull-up of the RP2350 is far too weak for the bus.
+DS18B20_PIN_ID = 0
+
+# Conversion resolution in bits. Fewer bits mean a shorter conversion and a
+# coarser step: 9 bit is 0.5 °C, 12 bit is 0.0625 °C. The sensor keeps this in
+# its volatile scratchpad only, so the driver rewrites it on every boot.
+DS18B20_RESOLUTION_BITS = 12
+
+# Worst-case conversion time per resolution, straight from the datasheet.
+DS18B20_CONVERSION_MS = {9: 94, 10: 188, 11: 375, 12: 750}
+
+# A DS18B20 whose conversion never ran still reads back its power-on default of
+# exactly 85 °C. Treated as a failed reading rather than as a measurement.
+DS18B20_POWER_ON_VALUE = 85.0
+
 # =====================================================================
 # SD-Card
 # =====================================================================
