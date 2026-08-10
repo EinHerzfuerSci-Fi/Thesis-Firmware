@@ -173,6 +173,31 @@ DS18B20_CONVERSION_MS = {9: 94, 10: 188, 11: 375, 12: 750}
 # exactly 85 °C. Treated as a failed reading rather than as a measurement.
 DS18B20_POWER_ON_VALUE = 85.0
 
+# TCS3448
+
+# Spectral sensor on I2C. The module carries its own bus pull-ups, so only the
+# four lines GND, VCC, SCL, SDA are wired. I2C0 puts SDA on GP4 and SCL on GP5;
+# the pair is fixed by the hardware, an arbitrary pin cannot be used.
+TCS3448_I2C_ID = 0
+TCS3448_PIN_SDA = 4
+TCS3448_PIN_SCL = 5
+TCS3448_I2C_FREQ_HZ = 100_000
+TCS3448_I2C_ADDRESS = 0x59
+
+# Integration time is (ADC_TIME + 1) * (ADC_STEP + 1) * 2.78 us, so 30 * 600
+# steps give roughly 50 ms per measurement and a full scale of 18000 counts.
+TCS3448_ADC_TIME = 29
+TCS3448_ADC_STEP = 599
+
+# Analog gain as the driver's GAIN_X* index: 5 is x16. Raise it in dim light,
+# lower it if the saturation flags in the status word come up.
+TCS3448_ALS_GAIN = 5
+
+# Channel sequencing. Only the 18 channel mode fills every register the CCT and
+# lux calculation reads; in the 6 and 12 channel modes the unfilled channels
+# stay zero and the colour result is silently wrong.
+TCS3448_SMUX_MODE = 3
+
 # =====================================================================
 # SD-Card
 # =====================================================================
