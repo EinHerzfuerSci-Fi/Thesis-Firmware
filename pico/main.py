@@ -59,4 +59,3 @@ def sample() -> dict:
         "lvl": "data",
         "ds18b20": temperature_bus.read(),
     }
-

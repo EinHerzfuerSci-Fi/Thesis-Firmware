@@ -9,11 +9,11 @@ from builtins import str
 
 import sd_driver
 from config import (
+    ERR_BUFFER_RECORDS,
     LOG_DIR,
     LOG_ROTATE_BYTES,
     SD_MOUNT_POINT,
     flush_policy,
-    ERR_BUFFER_RECORDS,
 )
 from micropython import const
 
@@ -119,7 +119,6 @@ class Storage:
         :param error_code: A numerical code representing the error type.
         :return: None
         """
-
         error_key = "{}:{}".format(reason, error_code)
         error_record: dict = {
             "ts": time.time(),
@@ -187,11 +186,10 @@ class Storage:
     def _rotate_if_needed(self):
         pass
 
-
     def _emit(self, record):
         # temporary implementation
         print(record)
-    
+
     def _write_line(self, record: dict):
         self._log_file.write(json.dumps(record) + "\n")
 
@@ -224,8 +222,6 @@ class Storage:
         self._last_flush_time = time.time()
         return True
 
-
-    
     def _write(self, record: dict):
         """
         Core write logic function. That handles writing to the SD-Card and RAM buffer.
@@ -299,7 +295,7 @@ class Storage:
             pe = "open_file"
             self._log_file = open(self._log_path, "a")
         except OSError as e:
-            self._degrade(pe , e.args[0] if e.args else 0)
+            self._degrade(pe, e.args[0] if e.args else 0)
             return False
 
         self._state = MOUNTED
@@ -328,6 +324,11 @@ class Storage:
         if self._log_file is not None:
             try:
                 self._log_file.flush()
+            except OSError as e:
+                clean_close = False
+                self._record_error("unmount_flush", e.args[0] if e.args else 0)
+
+            try:
                 self._log_file.close()
             except OSError as e:
                 clean_close = False
@@ -345,5 +346,16 @@ class Storage:
 
         return clean_close
 
-    def remount(self):
-        return False
+    def remount(self) -> bool:
+        """
+        Remounting of the SD-Card if it is already mounted, else mounting.
+
+        Each time the SD-Card is mounted, new SPI and PIN Objects are created.
+        Wich leads to heap churn and possible Memory Errors.
+
+        :return: A boolean value indicating whether the remount operation
+            was successful. Returns True if remounting succeeds, otherwise False.
+        :rtype: bool
+        """
+        self.unmount()
+        return self.mount()
