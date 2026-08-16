@@ -2,29 +2,23 @@
 
 import time
 
+import dht
+import machine
+
 import config
-import wifi_helper
+#import wifi_helper
+from config import DHT22_PIN_ID
 from ds18b20_driver import DS18B20
-from storage import Storage
+#from storage import Storage
 
 print("awake\n")
-# =====================================================================
-# WLAN Setup
-# =====================================================================
-
-wlan, net = wifi_helper.connect()
-broker = wifi_helper.resolve_broker(wlan, net)
-
-if wlan.isconnected():
-    print(f"joined {net['ssid']} as {wlan.ifconfig()[0]}, broker {broker}")
-else:
-    print("WiFi connection failed")
 
 # =====================================================================
 # Sensors
 # =====================================================================
 
 temperature_bus = DS18B20()
+security_sensor = dht.DHT22(machine.Pin(DHT22_PIN_ID))
 
 if temperature_bus.sensors:
     print(f"DS18B20 on the bus: {temperature_bus.sensors}")
@@ -51,6 +45,13 @@ def sample() -> dict:
 
     # Other sensors belong here, while the conversion runs.
 
+    try:
+        security_sensor.measure()
+        dht22_temperature = security_sensor.temperature()
+    except OSError as e:
+        print("Security Sensor read error: ", e)
+        dht22_temperature = None
+
     while not temperature_bus.ready():
         time.sleep_ms(10)
 
@@ -58,4 +59,9 @@ def sample() -> dict:
         "ts": time.time(),
         "lvl": "data",
         "ds18b20": temperature_bus.read(),
+        "dht22": dht22_temperature,
     }
+
+for i in range (40):
+    time.sleep(2)
+    print(sample())
