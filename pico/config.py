@@ -132,6 +132,42 @@ def broker_for(net: dict) -> str:
     return net["broker"] or ""
 
 
+# Topics derived from the prefix. One topic per record kind rather than one
+# topic with a type field: it lets a subscriber take just the alerts, and it
+# keeps the retained status message out of the data stream.
+MQTT_TOPIC_DATA = MQTT_TOPIC_PREFIX + "/data"
+MQTT_TOPIC_ERR = MQTT_TOPIC_PREFIX + "/err"
+MQTT_TOPIC_ALERT = MQTT_TOPIC_PREFIX + "/alert"
+MQTT_TOPIC_INFO = MQTT_TOPIC_PREFIX + "/info"
+
+# Retained, and also the last will. A subscriber that connects long after the
+# device did still learns whether it is alive, and a device that drops off the
+# network without disconnecting gets its "offline" published by the broker.
+MQTT_TOPIC_STATUS = MQTT_TOPIC_PREFIX + "/status"
+MQTT_PAYLOAD_ONLINE = b"online"
+MQTT_PAYLOAD_OFFLINE = b"offline"
+
+# QoS 1 for anything that is data: at-least-once means the broker may see a
+# record twice after a reconnect, which a log can live with, while QoS 0 means
+# it may see it never, which it cannot.
+MQTT_QOS_DATA = 1
+
+# Seconds before a socket operation gives up. Without this a broker that goes
+# silent without closing the connection hangs a QoS 1 publish forever, waiting
+# for a PUBACK that is not coming.
+MQTT_SOCKET_TIMEOUT = 5
+
+# Reconnect backoff. Doubles from the minimum up to the maximum, so a broker
+# that is down for hours is probed every few minutes rather than every few
+# seconds, and one that blipped is back within the sample interval.
+MQTT_RECONNECT_MIN_SECONDS = 5
+MQTT_RECONNECT_MAX_SECONDS = 300
+
+# Fraction of MQTT_KEEPALIVE after which an idle connection sends a ping. The
+# client does not do this on its own: keepalive is only the promise made to the
+# broker, and a sampler that goes quiet longer than that gets disconnected.
+MQTT_PING_MARGIN = 0.5
+
 # =====================================================================
 # Alert-Levels
 # =====================================================================

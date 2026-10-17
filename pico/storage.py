@@ -103,7 +103,7 @@ class Storage:
             newest = LOG_DIR + "/" + names[-1]
             if os.stat(newest)[6] < LOG_ROTATE_BYTES:
                 return newest
-            return LOG_DIR + "/{:05d}.csv".format(int(names[-1][:5]) + 1)
+            return LOG_DIR + "/{:05d}.jsonl".format(int(names[-1][:5]) + 1)
         return LOG_DIR + "/00000.jsonl"
 
     def _record_error(self, reason: str, error_code: int) -> None:
