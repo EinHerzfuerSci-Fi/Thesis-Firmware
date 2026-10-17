@@ -130,6 +130,8 @@ class Storage:
         """Python Object that represents the log file"""
         self._log_path: str | None = None
         """Path to the log file. Given as a string."""
+        self._log_bytes: int = 0
+        """Size of the open log file, counted as lines go in."""
 
         self._buffer: list = []
         """Serialised lines not yet on the card, oldest first, any kind."""
@@ -169,14 +171,44 @@ class Storage:
                 raise
 
     @staticmethod
+    def _path_after(path: str) -> str:
+        """The log file that follows path: 00041.jsonl -> 00042.jsonl."""
+        name = path.rsplit("/", 1)[-1]
+        return LOG_DIR + "/{:05d}.jsonl".format(int(name[:5]) + 1)
+
+    @staticmethod
     def _next_log_path() -> str:
         names = sorted(n for n in os.listdir(LOG_DIR) if n.endswith(".jsonl"))
         if names:
             newest = LOG_DIR + "/" + names[-1]
             if os.stat(newest)[6] < LOG_ROTATE_BYTES:
                 return newest
-            return LOG_DIR + "/{:05d}.jsonl".format(int(names[-1][:5]) + 1)
+            return Storage._path_after(newest)
         return LOG_DIR + "/00000.jsonl"
+
+    @staticmethod
+    def _tail(path: str) -> tuple:
+        """
+        Size of the log file and whether its last line is unfinished.
+
+        A power cut during a write can leave the last line without its
+        newline. Appending to it would glue the next record onto the broken
+        one and make both unreadable, so mount checks this first.
+
+        :param path: The log file about to be opened for appending
+        :return: (size in bytes, True if the file ends mid-line); (0, False)
+            for a missing or empty file
+        :rtype: tuple
+        """
+        try:
+            size: int = os.stat(path)[6]
+        except OSError:
+            return 0, False  # not created yet
+        if size == 0:
+            return 0, False
+        with open(path, "rb") as f:
+            f.seek(size - 1)
+            return size, f.read(1) != b"\n"
 
     def _report_error(self, reason: str, error_code: int) -> None:
         """
@@ -248,26 +280,29 @@ class Storage:
         """
         Single point of changing the state to DEGRADED in this class.
 
+        Releases the card every time, not only on the way into DEGRADED: a
+        mount attempt from DEGRADED can get as far as mounting the card and
+        then fail to open the log. Left mounted, that card would make every
+        later vfs.mount on the same point fail, and Storage would stay
+        DEGRADED until a reboot. Unmounting nothing is a cheap no-op.
+
         :param reason: why the degradation happened
         :param error_code: what error code was returned
         :return: None
         """
-        if self._state != DEGRADED:
-            self._state = DEGRADED
-            # trying to close the log file
-            if self._log_file is not None:
-                try:
-                    self._log_file.close()
-                except OSError:
-                    # This error is ignored, because of the position of this
-                    # function in the an error lifecycle
-                    pass
+        self._state = DEGRADED
 
-            # releasing the sd-card objects
-            self._driver.unmount(self._mount_point)
-            self._log_file = None
-            self._log_path = None
-            self._card = None
+        if self._log_file is not None:
+            try:
+                self._log_file.close()
+            except OSError:
+                # Nothing left to do about it: the card is being given up.
+                pass
+
+        self._driver.unmount(self._mount_point)
+        self._log_file = None
+        self._log_path = None
+        self._card = None
 
         self._report_error(reason, error_code)
 
@@ -295,13 +330,35 @@ class Storage:
         self._records_since_last_flush = 0
         self._last_flush_time = time.time()
 
-    def _rotate_if_needed(self):
-        pass
+    def _rotate_if_needed(self) -> bool:
+        """
+        Moves on to the next log file once the current one reaches its size.
+
+        The old file is flushed and closed before the new one is opened, so
+        a failure in between loses nothing that was written. Records are
+        never split across files; a file ends up at most one line over the
+        limit.
+
+        :return: True if a new file was started
+        :rtype: bool
+        :raises OSError: From flush, close or open; the caller degrades
+        """
+        if self._log_bytes < LOG_ROTATE_BYTES:
+            return False
+
+        self._flush()
+        self._log_file.close()
+        self._log_file = None
+        self._log_path = self._path_after(self._log_path)
+        self._log_file = open(self._log_path, "a")
+        self._log_bytes = 0
+        return True
 
     def _write_line(self, line: str):
         # One write call per record: a power cut then leaves at most one
         # partial line, never a complete line without its newline.
         self._log_file.write(line + "\n")
+        self._log_bytes += len(line) + 1
 
     def _drain_buffers(self) -> bool:
         """
@@ -343,6 +400,8 @@ class Storage:
         try:
             for line in self._buffer:
                 self._write_line(line)
+                # A full buffer is larger than one log file.
+                self._rotate_if_needed()
             self._flush()
         except OSError as e:
             self._degrade("drain", e.args[0] if e.args else 0)
@@ -492,8 +551,15 @@ class Storage:
         try:
             self._ensure_log_dir()
             self._log_path = self._next_log_path()
+            pe = "read_tail"
+            self._log_bytes, unfinished = self._tail(self._log_path)
             pe = "open_file"
             self._log_file = open(self._log_path, "a")
+            if unfinished:
+                # Ends the broken line so the next record starts clean. The
+                # broken line stays: it is evidence, and readers skip it.
+                pe = "repair_tail"
+                self._write_line("")
         except OSError as e:
             self._degrade(pe, e.args[0] if e.args else 0)
             return False
@@ -502,6 +568,10 @@ class Storage:
         # Reset of last error as we are in a good state again and
         # to allow the same error to be reported again.
         self._last_err = None
+        if unfinished:
+            # Not an errno: the code is 0. Reported once the card is usable,
+            # so the receiver's err record lands right after the repair.
+            self._report_error("repaired unfinished last line", 0)
         self._drain_buffers()
         return True
 

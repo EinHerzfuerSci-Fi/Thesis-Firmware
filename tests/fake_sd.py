@@ -23,6 +23,9 @@ class FakeSdDriver:
 
     def mount(self, mount_point: str):
         self.mount_calls += 1
+        if self.mounted:
+            # vfs.mount on a point that is already mounted
+            raise OSError(errno.EPERM, os.strerror(errno.EPERM))
         if self.fail_mount is not None:
             raise OSError(self.fail_mount, os.strerror(self.fail_mount))
         os.makedirs(self.root, exist_ok=True)
@@ -31,8 +34,9 @@ class FakeSdDriver:
 
     def unmount(self, mount_point: str) -> bool:
         self.unmount_calls += 1
+        was_mounted = self.mounted
         self.mounted = False
-        return self.unmount_result
+        return was_mounted and self.unmount_result
 
 
 class FailingFile:

@@ -483,3 +483,124 @@ def test_default_receiver_prints(card, capsys):
     store.mount()
     assert f"err storage mounting {ENODEV} DEGRADED" in capsys.readouterr().out
     assert store._buffer == []
+
+
+# ---------------------------------------------------------------------
+# File level
+# ---------------------------------------------------------------------
+
+
+def log_files(card: FakeSdDriver) -> list[str]:
+    return sorted(os.listdir(Path(card.root) / "log"))
+
+
+def fail_append_opens(monkeypatch, errno_code=EIO):
+    """Makes storage's open() fail for the log, like a card that went away."""
+    real_open = open
+
+    def failing_open(path, mode="r", *args, **kwargs):
+        if "a" in mode:
+            raise OSError(errno_code, os.strerror(errno_code))
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(storage_module, "open", failing_open, raising=False)
+
+
+def test_mount_from_degraded_that_fails_to_open_releases_the_card(
+    store, card, monkeypatch
+):
+    card.fail_mount = ENODEV
+    store.mount()
+    assert store.state_name == "DEGRADED"
+
+    card.fail_mount = None
+    fail_append_opens(monkeypatch)
+    assert store.mount() is False  # card mounted, log not opened
+    assert card.mounted is False  # ...and the card was let go again
+
+    monkeypatch.undo()
+    monkeypatch.setattr(storage_module, "LOG_DIR", str(Path(card.root) / "log"))
+    assert store.mount() is True  # no EPERM from a leaked mount
+
+
+def test_rotation_splits_at_the_limit_without_splitting_records(
+    store, card, monkeypatch
+):
+    monkeypatch.setattr(storage_module, "LOG_ROTATE_BYTES", 100)
+    store.mount()
+    lines = [store.write_record({"k": "data", "seq": seq}) for seq in range(20)]
+    store._flush()
+
+    names = log_files(card)
+    assert names == [f"{i:05d}.jsonl" for i in range(len(names))]
+    assert len(names) > 1
+    for name in names[:-1]:
+        size = (Path(card.root) / "log" / name).stat().st_size
+        assert 100 <= size < 100 + max(len(line) + 1 for line in lines)
+    assert log_lines(card) == lines  # every record whole, in order
+
+
+def test_drain_rotates_too(card, monkeypatch):
+    monkeypatch.setattr(storage_module, "LOG_ROTATE_BYTES", 100)
+    store = small_store(card)
+    lines = [store.write_record({"k": "data", "seq": seq}) for seq in range(20)]
+    store.mount()
+    assert len(log_files(card)) > 1
+    assert log_lines(card) == lines
+
+
+def test_remount_continues_the_newest_file_below_the_limit(store, card):
+    store.mount()
+    store.write_record({"k": "data", "seq": 0})
+    store.unmount()
+    store.mount()
+    store.write_record({"k": "data", "seq": 1}, flush=True)
+    assert log_files(card) == ["00000.jsonl"]
+    assert [json.loads(line)["seq"] for line in log_lines(card)] == [0, 1]
+
+
+def test_failed_rotation_degrades_and_loses_nothing(store, card, sink, monkeypatch):
+    monkeypatch.setattr(storage_module, "LOG_ROTATE_BYTES", 30)
+    store.mount()
+    fail_append_opens(monkeypatch)
+    line = store.write_record({"k": "data", "seq": 0, "pad": "x" * 20})
+    assert store.state_name == "DEGRADED"
+    assert sink.reasons == ["rotate"]
+    # Flushed into the old file before the new one was opened.
+    assert log_lines(card) == [line]
+
+
+def write_log(card: FakeSdDriver, content: str) -> Path:
+    path = Path(card.root) / "log" / "00000.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text(content)
+    return path
+
+
+def test_unfinished_last_line_is_closed_before_appending(store, card, sink):
+    write_log(card, '{"k":"data","seq":0}\n{"k":"data","se')
+    store.mount()
+    line = store.write_record({"k": "data", "seq": 1}, flush=True)
+
+    lines = log_lines(card)
+    assert lines[0] == '{"k":"data","seq":0}'
+    assert lines[1] == '{"k":"data","se'  # kept, but on its own
+    assert json.loads(lines[2])["reason"] == "repaired unfinished last line"
+    assert lines[3] == line
+    assert sink.calls == [("storage", "repaired unfinished last line", 0, "CONNECTED")]
+
+
+def test_complete_last_line_is_left_alone(store, card, sink):
+    write_log(card, '{"k":"data","seq":0}\n')
+    store.mount()
+    store.write_record({"k": "data", "seq": 1}, flush=True)
+    assert [json.loads(line)["seq"] for line in log_lines(card)] == [0, 1]
+    assert sink.calls == []
+
+
+def test_existing_file_size_counts_toward_rotation(store, card, monkeypatch):
+    monkeypatch.setattr(storage_module, "LOG_ROTATE_BYTES", 50)
+    write_log(card, '{"k":"data","seq":0,"pad":"' + "x" * 20 + '"}\n')
+    store.mount()
+    store.write_record({"k": "data", "seq": 1})
+    assert log_files(card) == ["00000.jsonl", "00001.jsonl"]

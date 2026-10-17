@@ -289,8 +289,13 @@ LOG_BUFFER_RECORDS = LOG_BUFFER_MINUTES * 60 // SAMPLE_INTERVAL
 LOG_BUFFER_BYTES = 48_000
 
 # On device log location and the size at which a file is rotated.
+# At about 1.2 kB per data record every 5 s, 1 MB is a new file roughly every
+# 70 minutes, some 20 a day. Much smaller fills the directory: every mount
+# lists it, FAT lookups slow down with thousands of entries, and the five
+# digit file names run out at 100 000 files. Rotation does not change what a
+# power cut can cost; that is the flush policy above.
 LOG_DIR = SD_MOUNT_POINT + "/log"
-LOG_ROTATE_BYTES = 20_000
+LOG_ROTATE_BYTES = 1_000_000
 
 
 def flush_policy(uplink_up: bool) -> tuple:
