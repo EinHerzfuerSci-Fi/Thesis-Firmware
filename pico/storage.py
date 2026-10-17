@@ -5,7 +5,6 @@ Handels the storgae of Data on the micro SD-Card
 import json
 import os
 import time
-from builtins import str
 
 import sd_driver
 from config import (
@@ -15,6 +14,7 @@ from config import (
     SD_MOUNT_POINT,
     flush_policy,
 )
+from datenspec_const import STATE_CONNECTED, STATE_DEGRADED, STATE_DISCONNECTED
 from micropython import const
 
 _EEXIST: int = const(17)
@@ -23,14 +23,18 @@ _EEXIST: int = const(17)
 # States
 # =====================================================================
 
-UNMOUNTED: int = const(0)
-MOUNTED: int = const(1)
+# Internal states are small ints for cheap comparisons. The names are the
+# Datenspec enum for tele.sd.state and err.state, so state_name is the wire
+# value and never needs translating.
+
+DISCONNECTED: int = const(0)
+CONNECTED: int = const(1)
 DEGRADED: int = const(2)
 
 _STATE_NAMES = {
-    UNMOUNTED: "UNMOUNTED",
-    MOUNTED: "MOUNTED",
-    DEGRADED: "DEGRADED",
+    DISCONNECTED: STATE_DISCONNECTED,
+    CONNECTED: STATE_CONNECTED,
+    DEGRADED: STATE_DEGRADED,
 }
 
 # =====================================================================
@@ -56,7 +60,7 @@ class Storage:
         self.uplink_status = False
         """Status of the MQTT Uplink."""
 
-        self._state: int = UNMOUNTED
+        self._state: int = DISCONNECTED
         self._card = None
         self._log_file = None
         """Python Object that represents the log file"""
@@ -125,7 +129,7 @@ class Storage:
             "lvl": "err",
             "reason": reason,
             "code": error_code,
-            "state": self._state,
+            "state": self.state_name,
         }
         self._emit(error_record)
         if self._last_err != error_key:
@@ -200,7 +204,7 @@ class Storage:
         :return: True if both buffers reached the card, False on degradation
         :rtype: bool
         """
-        if self._state != MOUNTED:
+        if self._state != CONNECTED:
             return False
 
         if not self._buffer and not self._err_buffer:
@@ -230,7 +234,7 @@ class Storage:
         :return: None
         """
         pe: str = "write"  # possible error
-        if self._state == MOUNTED:
+        if self._state == CONNECTED:
             try:
                 self._write_line(record)
                 self._records_since_last_flush += 1
@@ -242,7 +246,7 @@ class Storage:
                 self._degrade(pe, e.args[0] if e.args else 0)
 
         # not an else statement to catch possible degradation above
-        if self._state != MOUNTED:
+        if self._state != CONNECTED:
             self._buffer.append(record)
 
         self._emit(record)
@@ -280,7 +284,7 @@ class Storage:
             operation fails.
         :rtype: bool
         """
-        if self._state == MOUNTED:
+        if self._state == CONNECTED:
             return True
 
         try:
@@ -298,7 +302,7 @@ class Storage:
             self._degrade(pe, e.args[0] if e.args else 0)
             return False
 
-        self._state = MOUNTED
+        self._state = CONNECTED
         # Reset of last error as we are in a good state again and
         # to allow the same error to be reported again.
         self._last_err = None
@@ -316,7 +320,7 @@ class Storage:
         :return: True if the card was released cleanly, False otherwise
         :rtype: bool
         """
-        if self._state == UNMOUNTED:
+        if self._state == DISCONNECTED:
             return True
 
         clean_close: bool = True
@@ -340,7 +344,7 @@ class Storage:
         self._log_file = None
         self._log_path = None
         self._card = None
-        self._state = UNMOUNTED
+        self._state = DISCONNECTED
         # Reset so the same error can be reported again after a remount.
         self._last_err = None
 

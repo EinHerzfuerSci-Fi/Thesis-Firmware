@@ -25,6 +25,10 @@ dependencies = [
 [tool.uv]
 package = false
 
+[tool.pytest.ini_options]
+# The submodule ships its own suite with its own dependencies; only ours runs.
+testpaths = ["tests"]
+
 [tool.mypy]
 python_version = "3.12"
 mypy_path = "typings"  # or wherever the stubs land
