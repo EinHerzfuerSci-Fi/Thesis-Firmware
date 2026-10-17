@@ -653,3 +653,89 @@ def test_record_bound_still_flushes_with_a_frozen_clock(store, card):
     for seq in range(4):
         store.write_record({"k": "data", "seq": seq})
     assert len(log_lines(card)) == 4
+
+
+# ---------------------------------------------------------------------
+# Status surface for tele and info
+# ---------------------------------------------------------------------
+
+
+def spec_example(kind: str, index: int = 0) -> dict:
+    return json.loads((EXAMPLES / f"{kind}.jsonl").read_text().splitlines()[index])
+
+
+class StatVfs(tuple):
+    """os.statvfs result as MicroPython returns it: a plain 10-tuple."""
+
+    def __new__(cls, frsize, blocks, bfree):
+        # bsize, frsize, blocks, bfree, bavail, files, ffree, favail, flag, namemax
+        fields = (frsize, frsize, blocks, bfree, bfree, 0, 0, 0, 0, 255)
+        return super().__new__(cls, fields)
+
+
+def fake_statvfs(monkeypatch, result=None, error=None):
+    def statvfs(path):
+        if error is not None:
+            raise OSError(error, os.strerror(error))
+        return result
+
+    monkeypatch.setattr(storage_module.os, "statvfs", statvfs)
+
+
+def test_groups_have_the_spec_shape(store):
+    store.mount()
+    tele = spec_example("tele")
+    assert store.tele_sd().keys() == tele["sd"].keys()
+    assert store.tele_buf().keys() == tele["buf"].keys()
+    assert store.info_sd().keys() == spec_example("info")["sd"].keys()
+
+
+def test_tele_groups_follow_state_and_buffer(card):
+    store = small_store(card, cap=3)
+    assert store.tele_sd() == {"state": "DISCONNECTED"}
+    for seq in range(5):
+        store.write_record({"k": "data", "seq": seq})
+    assert store.tele_buf() == {"fill": 3, "cap": 3}
+    store.mount()
+    assert store.tele_sd() == {"state": "CONNECTED"}
+    assert store.tele_buf() == {"fill": 0, "cap": 3}
+
+
+def test_capacity_is_bytes_from_statvfs(store, monkeypatch):
+    store.mount()
+    # A 32 GB card with 32 KiB clusters: beyond MicroPython's small ints.
+    fake_statvfs(monkeypatch, StatVfs(32768, 976_562, 946_044))
+    assert store.capacity() == (32768 * 976_562, 32768 * 946_044)
+    assert store.info_sd() == {"total": 32768 * 976_562, "free": 32768 * 946_044}
+    assert store.info_sd()["total"] > 2**30  # a long int on the Pico
+
+
+def test_capacity_of_the_real_test_filesystem_is_sane(store):
+    store.mount()
+    total, free = store.capacity()
+    assert isinstance(total, int) and isinstance(free, int)
+    assert 0 <= free <= total
+
+
+def test_free_never_exceeds_total(store, monkeypatch):
+    store.mount()
+    fake_statvfs(monkeypatch, StatVfs(512, 100, 120))  # a confused driver
+    assert store.capacity() == (51_200, 51_200)
+
+
+@pytest.mark.parametrize("fail_mount", [None, ENODEV])
+def test_no_card_means_info_sd_null(store, card, fail_mount):
+    card.fail_mount = fail_mount
+    if fail_mount:
+        store.mount()  # DEGRADED
+    assert store.capacity() is None
+    assert store.info_sd() is None
+
+
+def test_statvfs_failure_degrades(store, card, sink, monkeypatch):
+    store.mount()
+    fake_statvfs(monkeypatch, error=EIO)
+    assert store.info_sd() is None
+    assert store.state_name == "DEGRADED"
+    assert sink.calls == [("storage", "statvfs", EIO, "DEGRADED")]
+    assert card.mounted is False

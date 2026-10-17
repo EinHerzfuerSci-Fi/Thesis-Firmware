@@ -532,6 +532,55 @@ class Storage:
         """Errors not reported because they happened inside on_error."""
         return self._errors_suppressed
 
+    # Card capacity, for info.sd
+
+    def capacity(self) -> tuple | None:
+        """
+        Size and free space of the card in bytes, or None without a card.
+
+        Asks the filesystem, so it costs a FAT read; meant for info once per
+        boot, not for every cycle. The values exceed MicroPython's small int
+        range on any real card and come back as long ints, which json
+        writes like any other integer.
+
+        A card that fails to answer here is gone as surely as one that fails
+        a write, so this degrades the same way.
+
+        :return: (total, free) with free <= total, or None unless CONNECTED
+        :rtype: tuple | None
+        """
+        if self._state != CONNECTED:
+            return None
+
+        try:
+            stat = os.statvfs(self._mount_point)
+        except OSError as e:
+            self._degrade("statvfs", e.args[0] if e.args else 0)
+            return None
+
+        # f_frsize is the fragment size the block counts are in; on FAT it
+        # equals the cluster size, as does f_bsize.
+        total: int = stat[1] * stat[2]
+        free: int = stat[1] * stat[3]
+        return total, min(free, total)
+
+    # Spec groups, ready to place into tele and info records
+
+    def tele_sd(self) -> dict:
+        """The tele.sd group. Never None: the state is the information."""
+        return {"state": self.state_name}
+
+    def tele_buf(self) -> dict:
+        """The tele.buf group; fill <= cap always holds."""
+        return {"fill": self.buffer_fill, "cap": self.buffer_cap}
+
+    def info_sd(self) -> dict | None:
+        """The info.sd group, or None if no card is mounted."""
+        cap = self.capacity()
+        if cap is None:
+            return None
+        return {"total": cap[0], "free": cap[1]}
+
     # SD Card Lifecycle functions
 
     def mount(self) -> bool:
