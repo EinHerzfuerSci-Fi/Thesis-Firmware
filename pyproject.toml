@@ -12,7 +12,9 @@ license-files = [
     "pico/lib/LICENSE-micropython-lib",
     "pico/lib/LICENSE-rtrobot-tcs3448",
 ]
-requires-python = ">=3.12"
+# Host tooling only; the firmware runs on MicroPython. 3.14 because the
+# datenspec dev dependency, which validates the records, requires it.
+requires-python = ">=3.14"
 dependencies = [
     "ruff (>=0.15.13,<0.16.0)",
     "mpremote (>=1.28.0,<2.0.0)",
@@ -25,12 +27,15 @@ dependencies = [
 [tool.uv]
 package = false
 
+[tool.uv.sources]
+datenspec = { path = "Thesis-Datenspec", editable = true }
+
 [tool.pytest.ini_options]
 # The submodule ships its own suite with its own dependencies; only ours runs.
 testpaths = ["tests"]
 
 [tool.mypy]
-python_version = "3.12"
+python_version = "3.14"
 mypy_path = "typings"  # or wherever the stubs land
 
 [[tool.mypy.overrides]]
@@ -38,7 +43,12 @@ module = ["machine", "utime", "mip", "ulab.*"]
 ignore_missing_imports = true
 
 [tool.ruff]
-target-version = "py312"  # closest syntactically to MicroPython
+target-version = "py314"  # host code: tests and tools
+
+# The firmware stays at 3.12, the CPython syntax closest to what MicroPython
+# parses. The target also decides which syntax ruff accepts, so a higher one
+# here would let 3.14-only syntax into code the Pico cannot run.
+per-file-target-version = { "pico/**" = "py312" }
 
 # Vendored third-party code. Excluded so a --fix or a formatter run cannot
 # modify it: pico/lib/sdcard.py is distributed under upstream's MIT licence
@@ -81,3 +91,8 @@ ignore = [
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
+
+[dependency-groups]
+dev = [
+    "datenspec",
+]

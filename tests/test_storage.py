@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 import storage as storage_module
+from datenspec.models import parse_record
 from fake_sd import EIO, ENODEV, FailingFile, FakeSdDriver
 from storage import CONNECTED, DEGRADED, DISCONNECTED, Storage
 
@@ -739,3 +740,145 @@ def test_statvfs_failure_degrades(store, card, sink, monkeypatch):
     assert store.state_name == "DEGRADED"
     assert sink.calls == [("storage", "statvfs", EIO, "DEGRADED")]
     assert card.mounted is False
+
+
+# ---------------------------------------------------------------------
+# Datenspec validation: every line Storage produces is a valid record
+# ---------------------------------------------------------------------
+
+
+def assert_valid(lines: list[str]) -> None:
+    assert lines
+    for line in lines:
+        parse_record(line, forbid_extra=True)
+
+
+def kind_of(line: str) -> str | None:
+    """The record kind, or None for a line a reader would skip."""
+    try:
+        return json.loads(line).get("k")
+    except json.JSONDecodeError:
+        return None
+
+
+def all_lines(store: Storage, card: FakeSdDriver) -> list[str]:
+    """What has reached the card plus what still waits for it."""
+    if store.state == CONNECTED:
+        store._flush()
+    return log_lines(card) + list(store._buffer)
+
+
+def scenario_mount_failure(store, card, monkeypatch):
+    card.fail_mount = ENODEV
+    store.mount()
+
+
+def scenario_serialise(store, card, monkeypatch):
+    store.mount()
+    store.write_record({"k": "data", "bad": object()})
+
+
+def scenario_write_failure(store, card, monkeypatch):
+    store.mount()
+    store._log_file = FailingFile(store._log_file, fail_write=EIO)
+    store.write_record(spec_example("data"))
+
+
+def scenario_flush_failure(store, card, monkeypatch):
+    store.mount()
+    store._log_file = FailingFile(store._log_file, fail_flush=EIO)
+    store.write_record(spec_example("run"), flush=True)
+
+
+def scenario_overflow(store, card, monkeypatch):
+    store._buffer_cap = 2
+    for i in range(5):
+        store.write_record(dict(spec_example("data"), seq=i))
+    store.mount()
+
+
+def scenario_tail_repair(store, card, monkeypatch):
+    write_log(card, '{"v":2,"k":"da')
+    store.mount()
+
+
+def scenario_statvfs_failure(store, card, monkeypatch):
+    store.mount()
+    fake_statvfs(monkeypatch, error=EIO)
+    store.info_sd()
+
+
+def scenario_unmount_flush_failure(store, card, monkeypatch):
+    store.mount()
+    store._log_file = FailingFile(store._log_file, fail_flush=EIO)
+    store.unmount()
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        scenario_mount_failure,
+        scenario_serialise,
+        scenario_write_failure,
+        scenario_flush_failure,
+        scenario_overflow,
+        scenario_tail_repair,
+        scenario_statvfs_failure,
+        scenario_unmount_flush_failure,
+    ],
+    ids=lambda f: f.__name__.removeprefix("scenario_"),
+)
+def test_every_error_path_produces_valid_err_records(
+    store, card, sink, monkeypatch, scenario
+):
+    scenario(store, card, monkeypatch)
+    assert sink.calls, "the scenario reported nothing"
+    lines = all_lines(store, card)
+    errs = [line for line in lines if kind_of(line) == "err"]
+    assert len(errs) == len(sink.calls)
+    assert_valid(errs)
+
+
+def test_valid_lines_on_the_card(store, card):
+    """The repaired fragment is the only line a reader has to skip."""
+    write_log(card, '{"v":2,"k":"da')
+    store.mount()
+    for kind in ("data", "run", "info", "tele", "err"):
+        for line in (EXAMPLES / f"{kind}.jsonl").read_text().splitlines():
+            store.write_record(json.loads(line))
+    store._flush()
+    fragment, *rest = log_lines(card)
+    assert fragment == '{"v":2,"k":"da'
+    assert_valid(rest)
+
+
+def tele_with_storage_groups(store: Storage) -> str:
+    record = spec_example("tele")
+    record.update(sd=store.tele_sd(), buf=store.tele_buf())
+    return json.dumps(record)
+
+
+def test_tele_groups_validate_in_every_state(card, monkeypatch):
+    store = small_store(card, cap=3)
+    lines = [tele_with_storage_groups(store)]  # DISCONNECTED, empty
+    for seq in range(5):
+        store.write_record({"k": "data", "seq": seq})
+    lines.append(tele_with_storage_groups(store))  # full buffer
+    store.mount()
+    lines.append(tele_with_storage_groups(store))  # CONNECTED
+    fake_statvfs(monkeypatch, error=EIO)
+    store.info_sd()
+    lines.append(tele_with_storage_groups(store))  # DEGRADED
+    assert_valid(lines)
+
+
+def test_info_sd_validates_with_and_without_card(store, monkeypatch):
+    def info_line() -> str:
+        return json.dumps(dict(spec_example("info"), sd=store.info_sd()))
+
+    without = info_line()
+    store.mount()
+    fake_statvfs(monkeypatch, StatVfs(32768, 976_562, 946_044))
+    with_card = info_line()
+    assert json.loads(without)["sd"] is None
+    assert_valid([without, with_card])
