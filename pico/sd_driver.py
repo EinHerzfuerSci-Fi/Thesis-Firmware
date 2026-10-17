@@ -25,6 +25,11 @@ from config import (
 )
 from machine import SPI, Pin
 
+# MicroPython-only; CPython's typeshed, which mypy reads for time, lacks them.
+_ticks_ms = time.ticks_ms  # type: ignore[attr-defined]
+_ticks_add = time.ticks_add  # type: ignore[attr-defined]
+_ticks_diff = time.ticks_diff  # type: ignore[attr-defined]
+
 # The SD specification allows up to 250 ms of programming time for a single
 # block and 500 ms after a multi-block stop token. One second is generously
 # clear of both, so this only trips on a card that is genuinely stuck.
@@ -50,9 +55,9 @@ class SDCard(sdcard.SDCard):
         :return: None
         :raises OSError: If the card is still busy after BUSY_TIMEOUT_MS
         """
-        deadline = time.ticks_add(time.ticks_ms(), BUSY_TIMEOUT_MS)
+        deadline = _ticks_add(_ticks_ms(), BUSY_TIMEOUT_MS)
         while self.spi.read(1, 0xFF)[0] == 0x00:
-            if time.ticks_diff(deadline, time.ticks_ms()) <= 0:
+            if _ticks_diff(deadline, _ticks_ms()) <= 0:
                 self.cs(1)
                 self.spi.write(b"\xff")
                 raise OSError(_EIO)

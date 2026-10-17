@@ -882,3 +882,21 @@ def test_info_sd_validates_with_and_without_card(store, monkeypatch):
     with_card = info_line()
     assert json.loads(without)["sd"] is None
     assert_valid([without, with_card])
+
+
+# ---------------------------------------------------------------------
+# Runs without typing, like on MicroPython
+# ---------------------------------------------------------------------
+
+
+def test_storage_imports_without_typing(monkeypatch):
+    """MicroPython has no typing module; the annotations must not need it."""
+    import importlib
+    import sys
+
+    monkeypatch.setitem(sys.modules, "typing", None)  # import typing -> error
+    for name in ("storage", "sd_driver"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    fresh = importlib.import_module("storage")
+    assert fresh.TYPE_CHECKING is False
+    assert "TextIO" not in vars(fresh)

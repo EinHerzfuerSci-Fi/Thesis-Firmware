@@ -39,7 +39,9 @@ python_version = "3.14"
 mypy_path = "typings"  # or wherever the stubs land
 
 [[tool.mypy.overrides]]
-module = ["machine", "utime", "mip", "ulab.*"]
+# MicroPython-only modules. Their stubs land in site-packages as bare .pyi
+# files, which mypy does not read from there; sdcard is vendored in pico/lib.
+module = ["machine", "utime", "mip", "ulab.*", "micropython", "sdcard", "vfs"]
 ignore_missing_imports = true
 
 [tool.ruff]

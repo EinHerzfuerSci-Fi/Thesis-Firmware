@@ -1,5 +1,16 @@
 """
-Handels the storgae of Data on the micro SD-Card
+Durable copy of every Pico record on the microSD card, as JSON Lines.
+
+Storage receives finished records, header included, serialises each once and
+appends it to the current log file under LOG_DIR. While the card is missing
+or failing it keeps the lines in a bounded RAM buffer and replays them in
+order once a mount succeeds. It never builds a record: errors leave through
+the on_error callback, and the tele.sd, tele.buf and info.sd groups are
+returned for the record builder to place.
+
+Three states, named as in the Datenspec: DISCONNECTED (not mounted),
+CONNECTED (writing to the card) and DEGRADED (the card failed; buffering
+until a mount succeeds).
 """
 
 import json
@@ -18,6 +29,17 @@ from config import (
 from datenspec_const import STATE_CONNECTED, STATE_DEGRADED, STATE_DISCONNECTED
 from micropython import const
 
+# MicroPython has no typing module. mypy treats any name TYPE_CHECKING as
+# true, so the import only ever happens for the type checker.
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from typing import TextIO
+
+# MicroPython-only; CPython's typeshed, which mypy reads for time, lacks them.
+_ticks_ms = time.ticks_ms  # type: ignore[attr-defined]
+_ticks_diff = time.ticks_diff  # type: ignore[attr-defined]
+
+_EBADF: int = const(9)
 _EEXIST: int = const(17)
 _ENOMEM: int = const(12)
 _EINVAL: int = const(22)
@@ -91,7 +113,15 @@ def print_error(module: str, reason: str, code: int, state: str | None) -> None:
 
 class Storage:
     """
-    Class that handles the on device Storage to the SD-Card and RAM Buffer.
+    The record log on the SD card, with a RAM buffer for when it is missing.
+
+    Usage: mount() once at boot, write_record() for every finished record
+    and publish the line it returns, set uplink_status once per cycle, and
+    call mount() again while DEGRADED to bring the card back. Reads for tele
+    and info go through tele_sd(), tele_buf() and info_sd().
+
+    Nothing here raises on a card failure. Every failure degrades, reports
+    through on_error and is retried by the next mount().
     """
 
     def __init__(
@@ -106,6 +136,13 @@ class Storage:
         """
         Sets up an unmounted Storage; nothing touches the card until mount.
 
+        :param driver: The card layer, sd_driver or a stand-in with the same
+            mount(mount_point) and unmount(mount_point) functions
+        :param mount_point: Where the card's filesystem is mounted
+        :param on_Event: Unused, kept so existing calls do not break
+        :param buffer_cap: RAM buffer bound in records; tele.buf.cap
+        :param buffer_bytes: RAM buffer bound in bytes, the one that
+            protects the heap
         :param on_error: Called as on_error(module, reason, code, state) for
             every error Storage hits. The receiver builds the complete err
             record, header included, and hands it back through
@@ -122,14 +159,15 @@ class Storage:
         self._errors_suppressed: int = 0
 
         self.uplink_status = False
-        """Status of the MQTT Uplink."""
+        """Whether records reach the broker; picks the flush policy. Set by
+        the main loop from the MQTT client once per cycle."""
 
         self._state: int = DISCONNECTED
         self._card = None
-        self._log_file = None
-        """Python Object that represents the log file"""
+        self._log_file: TextIO | None = None
+        """The open log file while CONNECTED, else None; read it via _file()."""
         self._log_path: str | None = None
-        """Path to the log file. Given as a string."""
+        """Path of the open log file while CONNECTED, else None."""
         self._log_bytes: int = 0
         """Size of the open log file, counted as lines go in."""
 
@@ -143,20 +181,23 @@ class Storage:
         """Lines discarded in the current outage, reported by the next drain."""
 
         self._records_since_last_flush: int = 0
-        self._last_flush_ms: int = time.ticks_ms()
+        self._last_flush_ms: int = _ticks_ms()
         self._last_err: str | None = None
 
     # Class Lifecycle functions
     def __enter__(self):
+        """Mounts; a failed mount still enters, in DEGRADED."""
         self.mount()
         return self
 
     def __exit__(self, exc_type, exc, tb):
+        """Unmounts, whatever happened inside the block."""
         self.unmount()
         return False  # to never suppress exceptions here
 
     # Class reports
     def __repr__(self) -> str:
+        """Shows the state and the mount point, e.g. <Storage CONNECTED ...>."""
         return "<Storage {} mount_point={}>".format(
             _STATE_NAMES[self._state], self._mount_point
         )
@@ -324,18 +365,34 @@ class Storage:
         :rtype: bool
         """
         records, seconds = flush_policy(self.uplink_status)
-        elapsed_ms: int = time.ticks_diff(time.ticks_ms(), self._last_flush_ms)
+        elapsed_ms: int = _ticks_diff(_ticks_ms(), self._last_flush_ms)
         if self._records_since_last_flush >= records or elapsed_ms >= seconds * 1000:
             self._flush()
             return True
 
         return False
 
+    def _file(self) -> TextIO:
+        """
+        The open log file, for every write, flush and close.
+
+        Raises OSError(EBADF) rather than letting None through: every caller
+        already turns an OSError into a degrade, while an AttributeError on
+        None would escape all of them.
+
+        :return: The open log file
+        :rtype: TextIO
+        :raises OSError: EBADF if no log file is open
+        """
+        if self._log_file is None:
+            raise OSError(_EBADF, "no open log file")
+        return self._log_file
+
     def _flush(self) -> None:
         """Pushes the log file to the card and restarts both flush bounds."""
-        self._log_file.flush()
+        self._file().flush()
         self._records_since_last_flush = 0
-        self._last_flush_ms = time.ticks_ms()
+        self._last_flush_ms = _ticks_ms()
 
     def _rotate_if_needed(self) -> bool:
         """
@@ -354,17 +411,19 @@ class Storage:
             return False
 
         self._flush()
-        self._log_file.close()
+        self._file().close()
         self._log_file = None
+        if self._log_path is None:
+            raise OSError(_EBADF, "no log path to rotate from")
         self._log_path = self._path_after(self._log_path)
         self._log_file = open(self._log_path, "a")
         self._log_bytes = 0
         return True
 
-    def _write_line(self, line: str):
+    def _write_line(self, line: str) -> None:
         # One write call per record: a power cut then leaves at most one
         # partial line, never a complete line without its newline.
-        self._log_file.write(line + "\n")
+        self._file().write(line + "\n")
         self._log_bytes += len(line) + 1
 
     def _drain_buffers(self) -> bool:
@@ -486,7 +545,8 @@ class Storage:
     @property
     def state(self) -> int:
         """
-        Property that returns the current state of the SD-Card.
+        The internal state, one of DISCONNECTED, CONNECTED or DEGRADED.
+
         :return: state
         :rtype: int
         """
@@ -495,7 +555,8 @@ class Storage:
     @property
     def state_name(self) -> str:
         """
-        Property that returns the current name of the state of the SD-Card.
+        The state as its Datenspec wire value, for tele.sd and err.state.
+
         :return: state_name
         :rtype: str
         """
@@ -585,14 +646,15 @@ class Storage:
 
     def mount(self) -> bool:
         """
-        Attempts to mount the file system by initializing the driver with the
-        specified mount point. Updates the state to indicate success or failure.
+        Mounts the card, opens the log and replays the RAM buffer.
 
-        If the file system is already in a mounted state, it returns immediately
-        with a success status.
+        Opens the newest log file if it is below LOG_ROTATE_BYTES, else the
+        next one, and ends an unfinished last line first. On success the
+        state is CONNECTED and the buffer is on the card; on any failure it
+        is DEGRADED and the card is released again. Safe to call repeatedly
+        while DEGRADED, which is how the card comes back.
 
-        :return: True if the file system is successfully mounted, False if the
-            operation fails.
+        :return: True if CONNECTED afterwards, also if it already was
         :rtype: bool
         """
         if self._state == CONNECTED:
@@ -677,13 +739,13 @@ class Storage:
 
     def remount(self) -> bool:
         """
-        Remounting of the SD-Card if it is already mounted, else mounting.
+        Unmounts, then mounts again.
 
-        Each time the SD-Card is mounted, new SPI and PIN Objects are created.
-        Wich leads to heap churn and possible Memory Errors.
+        Every mount creates new SPI and Pin objects, which churns the heap,
+        so use this to recover a card, not as a periodic refresh. From
+        DEGRADED a plain mount() is enough.
 
-        :return: A boolean value indicating whether the remount operation
-            was successful. Returns True if remounting succeeds, otherwise False.
+        :return: True if CONNECTED afterwards
         :rtype: bool
         """
         self.unmount()
