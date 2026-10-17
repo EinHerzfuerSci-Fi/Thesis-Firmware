@@ -22,6 +22,9 @@ _EEXIST: int = const(17)
 _ENOMEM: int = const(12)
 _EINVAL: int = const(22)
 
+# err.module for everything this file reports.
+MODULE: str = "storage"
+
 # =====================================================================
 # Serialisation
 # =====================================================================
@@ -61,6 +64,27 @@ _STATE_NAMES = {
 }
 
 # =====================================================================
+# Error reporting
+# =====================================================================
+
+
+def print_error(module: str, reason: str, code: int, state: str | None) -> None:
+    """
+    Default on_error: prints the error and stores nothing.
+
+    Storage cannot build an err record itself, it has no dev, fw, boot or
+    seq. Until a record builder is passed as on_error, errors only reach the
+    console.
+
+    :param module: err.module, always "storage" from this file
+    :param reason: err.reason
+    :param code: err.code, an errno where there is one
+    :param state: err.state, the wire name of the state at the time
+    :return: None
+    """
+    print("err {} {} {} {}".format(module, reason, code, state))
+
+# =====================================================================
 # Storage Class
 # =====================================================================
 
@@ -77,12 +101,25 @@ class Storage:
         on_Event: bool = True,
         buffer_cap: int = LOG_BUFFER_RECORDS,
         buffer_bytes: int = LOG_BUFFER_BYTES,
+        on_error=print_error,
     ):
+        """
+        Sets up an unmounted Storage; nothing touches the card until mount.
+
+        :param on_error: Called as on_error(module, reason, code, state) for
+            every error Storage hits. The receiver builds the complete err
+            record, header included, and hands it back through
+            write_record(record, flush=True) and to the uplink. See
+            _report_error for the rules it can rely on.
+        """
         self._driver = driver
         self._mount_point: str = mount_point
         self._on_Event: bool = on_Event
         self._buffer_cap: int = buffer_cap
         self._buffer_max_bytes: int = buffer_bytes
+        self._on_error = on_error
+        self._reporting: bool = False
+        self._errors_suppressed: int = 0
 
         self.uplink_status = False
         """Status of the MQTT Uplink."""
@@ -141,37 +178,43 @@ class Storage:
             return LOG_DIR + "/{:05d}.jsonl".format(int(names[-1][:5]) + 1)
         return LOG_DIR + "/00000.jsonl"
 
-    def _record_error(self, reason: str, error_code: int) -> None:
+    def _report_error(self, reason: str, error_code: int) -> None:
         """
-        Records an error event with associated reason, error code, and metadata.
+        Hands one error to on_error, the only way errors leave Storage.
 
-        Every error is printed. Only the first of a run of identical errors
-        goes into the buffer, so a card that fails the same way on every
-        write costs one line, not one per record.
+        Rules the receiver can rely on:
 
-        :param reason: A string describing the reason for the error.
-        :param error_code: A numerical code representing the error type.
+        - Only the first of a run of identical errors is passed on, so a
+          card that fails the same way on every write costs one err record,
+          not one per record. A mount or unmount starts a new run.
+        - The receiver may call write_record from inside the callback.
+          Storage is always in a consistent state when it calls out.
+        - An error raised while the receiver is writing its err record is
+          not reported again: no err record about an err record, and no
+          recursion. It is counted in errors_suppressed instead.
+        - An exception from the receiver is printed and swallowed. A bug in
+          error reporting must not stop the logging it reports on.
+
+        :param reason: err.reason, human-readable
+        :param error_code: err.code, an errno where there is one
         :return: None
         """
-        error_line: str = self._error_line(reason, error_code)
         error_key = "{}:{}".format(reason, error_code)
-        if self._last_err != error_key:
-            self._last_err = error_key
-            self._buffer_line(error_line)
+        if self._last_err == error_key:
+            return
+        self._last_err = error_key
 
-    def _error_line(self, reason: str, error_code: int) -> str:
-        """Builds and prints one error line without storing it anywhere."""
-        error_line: str = _dumps(
-            {
-                "ts": time.time(),
-                "lvl": "err",
-                "reason": reason,
-                "code": error_code,
-                "state": self.state_name,
-            }
-        )
-        print(error_line)
-        return error_line
+        if self._reporting:
+            self._errors_suppressed += 1
+            return
+
+        self._reporting = True
+        try:
+            self._on_error(MODULE, reason, error_code, self.state_name)
+        except Exception as e:  # noqa: BLE001
+            print("storage: on_error failed:", repr(e))
+        finally:
+            self._reporting = False
 
     def _buffer_line(self, line: str) -> None:
         """
@@ -226,7 +269,7 @@ class Storage:
             self._log_path = None
             self._card = None
 
-        self._record_error(reason, error_code)
+        self._report_error(reason, error_code)
 
     def _flush_if_due(self) -> bool:
         """Flushes the log file if it is due to be flushed.
@@ -264,14 +307,19 @@ class Storage:
         """
         Replays the RAM buffer into the log file in arrival order and clears it.
 
-        If lines were dropped during the outage, the replay opens with one
-        error line saying how many: the gap it explains sits right before
-        the oldest surviving line. It is written straight to the card, never
-        buffered, so it cannot be dropped in turn.
+        If lines were dropped during the outage, the drop count is reported
+        first, while the card is known to be there: the receiver's err
+        record then goes straight to the card, right before the oldest
+        surviving line, and cannot be dropped in turn.
 
         If the card fails halfway, the whole buffer is kept and replayed
         again on the next mount. The lines that did land are then on the
         card twice, which the pipeline resolves by (dev, boot, k, seq).
+
+        The drop count restarts as soon as it is reported, whether or not
+        the report reached the card: a report that ended up in the buffer
+        is replayed with the rest. Each report then counts its own drops,
+        and the reports on the card add up to dropped.
 
         :return: True if the buffer reached the card, False on degradation
         :rtype: bool
@@ -282,16 +330,17 @@ class Storage:
         if not self._buffer and not self._dropped_since_drain:
             return True
 
+        if self._dropped_since_drain:
+            reason = "buffer_overflow: {} lines dropped".format(
+                self._dropped_since_drain
+            )
+            self._dropped_since_drain = 0
+            self._report_error(reason, _ENOMEM)
+            # Writing that report may itself have taken the card away.
+            if self._state != CONNECTED:
+                return False
+
         try:
-            if self._dropped_since_drain:
-                self._write_line(
-                    self._error_line(
-                        "buffer_overflow: {} lines dropped".format(
-                            self._dropped_since_drain
-                        ),
-                        _ENOMEM,
-                    )
-                )
             for line in self._buffer:
                 self._write_line(line)
             self._flush()
@@ -301,7 +350,6 @@ class Storage:
 
         self._buffer = []
         self._buffer_bytes = 0
-        self._dropped_since_drain = 0
         return True
 
     def _write(self, line: str, flush: bool) -> bool:
@@ -362,7 +410,7 @@ class Storage:
         try:
             line: str = _dumps(record)
         except (TypeError, ValueError):
-            self._record_error("serialise", _EINVAL)
+            self._report_error("serialise", _EINVAL)
             return None
 
         self._write(line, flush)
@@ -412,6 +460,11 @@ class Storage:
     def dropped(self) -> int:
         """Lines discarded from a full buffer since boot."""
         return self._dropped
+
+    @property
+    def errors_suppressed(self) -> int:
+        """Errors not reported because they happened inside on_error."""
+        return self._errors_suppressed
 
     # SD Card Lifecycle functions
 
@@ -466,23 +519,23 @@ class Storage:
         if self._state == DISCONNECTED:
             return True
 
-        clean_close: bool = True
+        # Errors are collected and reported only once the card is released:
+        # the receiver writes its err record back through write_record, and
+        # that must find a finished state, not a half-closed file.
+        failures: list = []
 
         if self._log_file is not None:
             try:
                 self._log_file.flush()
             except OSError as e:
-                clean_close = False
-                self._record_error("unmount_flush", e.args[0] if e.args else 0)
+                failures.append(("unmount_flush", e.args[0] if e.args else 0))
 
             try:
                 self._log_file.close()
             except OSError as e:
-                clean_close = False
-                self._record_error("unmount_close", e.args[0] if e.args else 0)
+                failures.append(("unmount_close", e.args[0] if e.args else 0))
 
-        if not self._driver.unmount(self._mount_point):
-            clean_close = False
+        clean_close: bool = self._driver.unmount(self._mount_point) and not failures
 
         self._log_file = None
         self._log_path = None
@@ -490,6 +543,9 @@ class Storage:
         self._state = DISCONNECTED
         # Reset so the same error can be reported again after a remount.
         self._last_err = None
+
+        for reason, code in failures:
+            self._report_error(reason, code)
 
         return clean_close
 

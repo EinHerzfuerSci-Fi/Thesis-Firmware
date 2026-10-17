@@ -20,9 +20,55 @@ def card(tmp_path, monkeypatch):
     return FakeSdDriver(str(root))
 
 
+class ErrorSink:
+    """
+    Stands in for the record builder that receives Storage's errors.
+
+    Builds the err record the way the real receiver will: the header from
+    the spec's own example, the body from the callback, and hands it back
+    through write_record with flush, as the Storage docstring asks.
+    """
+
+    def __init__(self):
+        self.calls: list[tuple] = []
+        self.store: Storage | None = None
+        self._seq = 0
+
+    def __call__(self, module, reason, code, state):
+        self.calls.append((module, reason, code, state))
+        if self.store is None:
+            return
+        record = dict(ERR_HEADER, seq=self._seq)
+        record.update(module=module, reason=reason, code=code, state=state)
+        self._seq += 1
+        self.store.write_record(record, flush=True)
+
+    @property
+    def reasons(self) -> list[str]:
+        return [call[1] for call in self.calls]
+
+
+ERR_EXAMPLE = json.loads((EXAMPLES / "err.jsonl").read_text().splitlines()[0])
+ERR_HEADER = {
+    key: ERR_EXAMPLE[key]
+    for key in ("v", "k", "dev", "fw", "boot", "run", "seq", "up", "ts")
+}
+
+
 @pytest.fixture
-def store(card):
-    return Storage(driver=card, mount_point=card.root)
+def sink():
+    return ErrorSink()
+
+
+def make_store(card, sink, **kwargs) -> Storage:
+    store = Storage(driver=card, mount_point=card.root, on_error=sink, **kwargs)
+    sink.store = store
+    return store
+
+
+@pytest.fixture
+def store(card, sink):
+    return make_store(card, sink)
 
 
 def log_lines(card: FakeSdDriver) -> list[str]:
@@ -40,8 +86,8 @@ def buffered(store: Storage) -> list[dict]:
     return [json.loads(line) for line in store._buffer]
 
 
-def errors(store: Storage) -> list[dict]:
-    return [r for r in buffered(store) if r.get("lvl") == "err"]
+def err_records(lines: list[str]) -> list[dict]:
+    return [r for r in map(json.loads, lines) if r.get("k") == "err"]
 
 
 # ---------------------------------------------------------------------
@@ -74,13 +120,14 @@ def test_mount_connects_and_opens_first_log(store, card):
     assert (Path(card.root) / "log" / "00000.jsonl").exists()
 
 
-def test_mount_failure_degrades_with_wire_state_in_error(store, card):
+def test_mount_failure_degrades_with_wire_state_in_error(store, card, sink):
     card.fail_mount = ENODEV
     assert store.mount() is False
     assert store.state_name == "DEGRADED"
-    [err] = errors(store)
+    assert sink.calls == [("storage", "mounting", ENODEV, "DEGRADED")]
+    # The receiver's record waits in the buffer for the card.
+    [err] = err_records(store._buffer)
     assert err["code"] == ENODEV
-    assert err["state"] == "DEGRADED"
 
 
 def test_unmount_returns_to_disconnected(store, card):
@@ -91,7 +138,7 @@ def test_unmount_returns_to_disconnected(store, card):
 
 
 def test_context_manager_mounts_and_unmounts(card):
-    with Storage(driver=card, mount_point=card.root) as s:
+    with Storage(driver=card, mount_point=card.root, on_error=ErrorSink()) as s:
         assert s.state == CONNECTED
     assert s.state == DISCONNECTED
 
@@ -130,14 +177,15 @@ def test_spec_examples_round_trip_unchanged(store, card, kind):
     assert log_lines(card) == examples
 
 
-def test_unserialisable_record_is_dropped_and_reported(store, card):
+def test_unserialisable_record_is_dropped_and_reported(store, card, sink):
     store.mount()
     assert store.write_record({"k": "data", "bad": object()}) is None
     store.write_record({"k": "data", "seq": 1}, flush=True)
-    # Nothing partial on the card: the good record is the only line.
-    assert log_lines(card) == ['{"k":"data","seq":1}']
-    [err] = errors(store)
-    assert (err["reason"], err["code"]) == ("serialise", 22)
+    assert sink.calls == [("storage", "serialise", 22, "CONNECTED")]
+    # Nothing partial on the card: the err record, then the good record.
+    lines = log_lines(card)
+    assert [json.loads(line)["k"] for line in lines] == ["err", "data"]
+    assert lines[1] == '{"k":"data","seq":1}'
 
 
 # ---------------------------------------------------------------------
@@ -186,7 +234,7 @@ def test_mount_drains_buffer_to_card(store, card):
     assert seqs == [0, 1]
 
 
-def test_write_failure_degrades_and_keeps_line(store, card):
+def test_write_failure_degrades_and_keeps_line(store, card, sink):
     store.mount()
     store._log_file = FailingFile(store._log_file, fail_write=EIO)
     line = store.write_record({"k": "data", "seq": 0})
@@ -195,16 +243,15 @@ def test_write_failure_degrades_and_keeps_line(store, card):
     # the line that triggered it.
     assert store._buffer[-1] == line
     assert card.unmount_calls == 1
-    err = errors(store)[-1]
-    assert (err["reason"], err["code"], err["state"]) == ("write", EIO, "DEGRADED")
+    assert sink.calls == [("storage", "write", EIO, "DEGRADED")]
 
 
-def test_flush_failure_on_forced_flush_degrades(store, card):
+def test_flush_failure_on_forced_flush_degrades(store, card, sink):
     store.mount()
     store._log_file = FailingFile(store._log_file, fail_flush=EIO)
     line = store.write_record({"k": "run", "seq": 0}, flush=True)
     assert store.state_name == "DEGRADED"
-    assert errors(store)[-1]["reason"] == "flush"
+    assert sink.reasons == ["flush"]
     # Written but never flushed: kept for the replay. A duplicate line after
     # the remount is allowed, the pipeline deduplicates by (dev, boot, k, seq).
     assert store._buffer[-1] == line
@@ -225,9 +272,9 @@ def test_remount_after_degrade_replays_buffer(store, card):
 # ---------------------------------------------------------------------
 
 
-def small_store(card, cap=1000, max_bytes=1_000_000) -> Storage:
-    return Storage(
-        driver=card, mount_point=card.root, buffer_cap=cap, buffer_bytes=max_bytes
+def small_store(card, cap=1000, max_bytes=1_000_000, sink=None) -> Storage:
+    return make_store(
+        card, sink or ErrorSink(), buffer_cap=cap, buffer_bytes=max_bytes
     )
 
 
@@ -275,12 +322,14 @@ def test_overflow_is_reported_once_when_the_card_returns(card):
     store = small_store(card, cap=5)
     for seq in range(50):
         store.write_record({"k": "data", "seq": seq})
-    # Nothing in RAM says so yet: a buffered report would be dropped too.
-    assert errors(store) == []
+    # Nothing reported yet: a buffered report would be dropped too.
+    assert err_records(store._buffer) == []
     assert store.dropped == 45
 
     store.mount()
     first, *rest = map(json.loads, log_lines(card))
+    assert first["k"] == "err"
+    assert first["module"] == "storage"
     assert first["reason"] == "buffer_overflow: 45 lines dropped"
     assert first["code"] == 12
     assert [r["seq"] for r in rest] == [45, 46, 47, 48, 49]
@@ -298,7 +347,7 @@ def test_each_outage_reports_its_own_drops(card):
     reports = [
         r["reason"]
         for r in map(json.loads, log_lines(card))
-        if r.get("lvl") == "err"
+        if r.get("k") == "err"
     ]
     assert reports == [
         "buffer_overflow: 3 lines dropped",
@@ -334,20 +383,103 @@ def test_drain_empties_buffer_and_byte_count(store, card):
     assert store._buffer_bytes == 0
 
 
-def test_failed_drain_keeps_the_drop_count_for_the_next_one(card):
-    store = small_store(card, cap=2)
+def test_failed_drain_reports_add_up_to_dropped(card):
+    sink = ErrorSink()
+    store = small_store(card, cap=2, sink=sink)
     store.mount()
     for seq in range(4):
         store._buffer_line(json.dumps({"k": "data", "seq": seq}))
     store._log_file = FailingFile(store._log_file, fail_write=EIO)
+
+    # The overflow report is the first write and takes the card away.
     assert store._drain_buffers() is False
-    # 2 from the overflow, 1 pushed out by the drain error itself.
-    assert store._dropped_since_drain == 3
+    assert store.state_name == "DEGRADED"
+    # The write error inside the receiver is not reported: no err about err.
+    assert sink.reasons == ["buffer_overflow: 2 lines dropped"]
+    assert store.errors_suppressed == 1
 
     assert store.mount() is True
     reports = [
         r["reason"]
-        for r in map(json.loads, log_lines(card))
-        if r.get("reason", "").startswith("buffer_overflow")
+        for r in err_records(log_lines(card))
+        if r["reason"].startswith("buffer_overflow")
     ]
-    assert reports == ["buffer_overflow: 3 lines dropped"]
+    # Written first: the line the buffered report pushed out. Then the
+    # replay, which carries the report that missed the card the first time.
+    assert reports == [
+        "buffer_overflow: 1 lines dropped",
+        "buffer_overflow: 2 lines dropped",
+    ]
+    assert sum(int(r.split()[1]) for r in reports) == store.dropped == 3
+
+
+# ---------------------------------------------------------------------
+# on_error
+# ---------------------------------------------------------------------
+
+
+def test_err_record_has_the_spec_fields(store, card):
+    store.mount()
+    store.write_record({"k": "data", "bad": object()})
+    [err] = err_records(log_lines(card))
+    assert err.keys() == ERR_EXAMPLE.keys()
+    assert err["module"] == "storage"
+    assert err["state"] in WIRE_STATES
+
+
+def test_identical_errors_are_reported_once_per_run(store, card, sink):
+    card.fail_mount = ENODEV
+    for _ in range(5):
+        store.mount()
+    assert sink.reasons == ["mounting"]
+
+    card.fail_mount = None
+    store.mount()  # success starts a new run
+    store.unmount()
+    card.fail_mount = ENODEV
+    store.mount()
+    assert sink.reasons == ["mounting", "mounting"]
+
+
+def test_error_while_writing_an_err_record_is_suppressed(store, card, sink):
+    store.mount()
+    store._log_file = FailingFile(store._log_file, fail_write=EIO)
+    store.write_record({"k": "data", "bad": object()})
+    assert sink.reasons == ["serialise"]
+    assert store.errors_suppressed == 1
+    assert store.state_name == "DEGRADED"
+    # The err record itself is not lost, it waits for the card.
+    [err] = err_records(store._buffer)
+    assert err["reason"] == "serialise"
+
+
+def test_a_failing_receiver_does_not_break_storage(card, capsys):
+    def broken(*args):
+        raise RuntimeError("builder bug")
+
+    store = Storage(driver=card, mount_point=card.root, on_error=broken)
+    store.mount()
+    store._log_file = FailingFile(store._log_file, fail_write=EIO)
+    line = store.write_record({"k": "data", "seq": 0})
+    assert store.state_name == "DEGRADED"
+    assert store._buffer == [line]
+    assert "builder bug" in capsys.readouterr().out
+
+
+def test_unmount_reports_after_releasing_the_card(store, card, sink):
+    store.mount()
+    store._log_file = FailingFile(store._log_file, fail_flush=EIO)
+    assert store.unmount() is False
+    assert store.state_name == "DISCONNECTED"
+    assert card.unmount_calls == 1
+    assert sink.calls == [("storage", "unmount_flush", EIO, "DISCONNECTED")]
+    [err] = err_records(store._buffer)
+    assert err["reason"] == "unmount_flush"
+
+
+def test_default_receiver_prints(card, capsys):
+    card.fail_mount = ENODEV
+    store = Storage(driver=card, mount_point=card.root)
+    store.mount()
+    assert f"err storage mounting {ENODEV} DEGRADED" in capsys.readouterr().out
+    assert store._buffer == []
