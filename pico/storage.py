@@ -18,6 +18,27 @@ from datenspec_const import STATE_CONNECTED, STATE_DEGRADED, STATE_DISCONNECTED
 from micropython import const
 
 _EEXIST: int = const(17)
+_EINVAL: int = const(22)
+
+# =====================================================================
+# Serialisation
+# =====================================================================
+
+# One line per record, compact like the Datenspec examples: the default
+# ", " and ": " separators cost two bytes per field on the card and in RAM.
+# MicroPython only accepts separators from 1.20 on, so probe once at import.
+try:
+    json.dumps({}, separators=(",", ":"))
+except TypeError:
+
+    def _dumps(record: dict) -> str:
+        return json.dumps(record)
+
+else:
+
+    def _dumps(record: dict) -> str:
+        return json.dumps(record, separators=(",", ":"))
+
 
 # =====================================================================
 # States
@@ -68,9 +89,9 @@ class Storage:
         """Path to the log file. Given as a string."""
 
         self._buffer: list = []
-        """Buffer for the data and most telemetry data."""
+        """Serialised lines of records that have not reached the card yet."""
         self._err_buffer: list = []
-        """Small Buffer for Error messages."""
+        """Serialised lines of error records, kept small."""
 
         self._records_since_last_flush: int = 0
         self._last_flush_time: int = time.time()
@@ -124,21 +145,23 @@ class Storage:
         :return: None
         """
         error_key = "{}:{}".format(reason, error_code)
-        error_record: dict = {
-            "ts": time.time(),
-            "lvl": "err",
-            "reason": reason,
-            "code": error_code,
-            "state": self.state_name,
-        }
-        self._emit(error_record)
+        error_line: str = _dumps(
+            {
+                "ts": time.time(),
+                "lvl": "err",
+                "reason": reason,
+                "code": error_code,
+                "state": self.state_name,
+            }
+        )
+        print(error_line)
         if self._last_err != error_key:
             # The error buffer lifes in the RAM, therefore it needs to be kept small
             # Because of this repeated errors are not logged in it.
             self._last_err = error_key
             if len(self._err_buffer) >= ERR_BUFFER_RECORDS:
                 self._err_buffer.pop(0)
-            self._err_buffer.append(error_record)
+            self._err_buffer.append(error_line)
 
     def _degrade(self, reason: str, error_code: int) -> None:
         """
@@ -180,22 +203,24 @@ class Storage:
             self._records_since_last_flush >= current_flush_policy[0]
             or time.time() - self._last_flush_time >= current_flush_policy[1]
         ):
-            self._log_file.flush()
-            self._records_since_last_flush = 0
-            self._last_flush_time = time.time()
+            self._flush()
             return True
 
         return False
 
+    def _flush(self) -> None:
+        """Pushes the log file to the card and restarts both flush bounds."""
+        self._log_file.flush()
+        self._records_since_last_flush = 0
+        self._last_flush_time = time.time()
+
     def _rotate_if_needed(self):
         pass
 
-    def _emit(self, record):
-        # temporary implementation
-        print(record)
-
-    def _write_line(self, record: dict):
-        self._log_file.write(json.dumps(record) + "\n")
+    def _write_line(self, line: str):
+        # One write call per record: a power cut then leaves at most one
+        # partial line, never a complete line without its newline.
+        self._log_file.write(line + "\n")
 
     def _drain_buffers(self) -> bool:
         """
@@ -211,35 +236,38 @@ class Storage:
             return True
 
         try:
-            for record in self._err_buffer:
-                self._write_line(record)
-            for record in self._buffer:
-                self._write_line(record)
-            self._log_file.flush()
+            for line in self._err_buffer:
+                self._write_line(line)
+            for line in self._buffer:
+                self._write_line(line)
+            self._flush()
         except OSError as e:
             self._degrade("drain", e.args[0] if e.args else 0)
             return False
 
         self._err_buffer = []
         self._buffer = []
-        self._records_since_last_flush = 0
-        self._last_flush_time = time.time()
         return True
 
-    def _write(self, record: dict):
+    def _write(self, line: str, flush: bool) -> bool:
         """
-        Core write logic function. That handles writing to the SD-Card and RAM buffer.
+        Core write logic: puts one line on the card, or into the RAM buffer.
 
-        :param record:
-        :return: None
+        :param line: The serialised record, without the trailing newline
+        :param flush: Flush right after the write instead of by policy
+        :return: True if the line reached the card
+        :rtype: bool
         """
         pe: str = "write"  # possible error
         if self._state == CONNECTED:
             try:
-                self._write_line(record)
+                self._write_line(line)
                 self._records_since_last_flush += 1
                 pe = "flush"
-                self._flush_if_due()
+                if flush:
+                    self._flush()
+                else:
+                    self._flush_if_due()
                 pe = "rotate"
                 self._rotate_if_needed()
             except OSError as e:
@@ -247,9 +275,43 @@ class Storage:
 
         # not an else statement to catch possible degradation above
         if self._state != CONNECTED:
-            self._buffer.append(record)
+            self._buffer.append(line)
+            return False
 
-        self._emit(record)
+        return True
+
+    # Public write path
+
+    def write_record(self, record: dict, flush: bool = False) -> str | None:
+        """
+        Stores one finished record and returns the line it was stored as.
+
+        The record arrives complete, header included, and is not changed
+        here. It is serialised exactly once, before anything touches the
+        file, so a value json cannot encode never leaves half a line on the
+        card. The returned line is what the caller publishes, which is what
+        makes the stream and the card carry the same bytes.
+
+        A NaN or infinite float does not raise in json.dumps; MicroPython
+        writes it as a bare nan or inf, which is not valid JSON. The record
+        builder has to replace those with None before the record gets here.
+
+        :param record: The complete record, as built by the record builder
+        :param flush: Flush immediately. For run, info and err records,
+            whose loss would damage the evaluation; everything else follows
+            the flush policy.
+        :return: The serialised line without newline, or None if the record
+            could not be serialised and was dropped
+        :rtype: str | None
+        """
+        try:
+            line: str = _dumps(record)
+        except (TypeError, ValueError):
+            self._record_error("serialise", _EINVAL)
+            return None
+
+        self._write(line, flush)
+        return line
 
     # State
     @property
