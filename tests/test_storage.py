@@ -604,3 +604,52 @@ def test_existing_file_size_counts_toward_rotation(store, card, monkeypatch):
     store.mount()
     store.write_record({"k": "data", "seq": 1})
     assert log_files(card) == ["00000.jsonl", "00001.jsonl"]
+
+
+# ---------------------------------------------------------------------
+# Flush timer
+# ---------------------------------------------------------------------
+
+# Offline policy (uplink_status False): 4 records or 30 s.
+OFFLINE_SECONDS = 30
+
+
+def test_time_bound_flushes_after_the_offline_interval(store, card, ticks):
+    store.mount()
+    store.write_record({"k": "data", "seq": 0})
+    ticks.advance(OFFLINE_SECONDS * 1000 - 1)
+    store.write_record({"k": "data", "seq": 1})
+    assert log_lines(card) == []  # 2 records, 29.999 s: not due
+
+    ticks.advance(1)
+    store.write_record({"k": "data", "seq": 2})
+    assert len(log_lines(card)) == 3
+
+
+def test_time_bound_survives_the_tick_wrap(store, card, ticks):
+    ticks.now = ticks.PERIOD - 1000  # one second before ticks_ms wraps
+    store.mount()
+    store.write_record({"k": "data", "seq": 0}, flush=True)
+    ticks.advance(OFFLINE_SECONDS * 1000)
+    assert ticks.ticks_ms() < 1000 * OFFLINE_SECONDS  # it did wrap
+    store.write_record({"k": "data", "seq": 1})
+    assert len(log_lines(card)) == 2
+
+
+def test_wall_clock_jump_does_not_fire_the_time_bound(card, sink, monkeypatch):
+    # Before NTP the Pico's wall clock counts from its 2000 epoch.
+    wall = {"now": 5}
+    monkeypatch.setattr(storage_module.time, "time", lambda: wall["now"])
+    store = make_store(card, sink)
+    store.mount()
+    store.write_record({"k": "data", "seq": 0})
+    wall["now"] = 1_792_000_000  # first NTP sync: a leap of 56 years
+    store.write_record({"k": "data", "seq": 1})
+    assert log_lines(card) == []
+
+
+def test_record_bound_still_flushes_with_a_frozen_clock(store, card):
+    store.mount()
+    for seq in range(4):
+        store.write_record({"k": "data", "seq": seq})
+    assert len(log_lines(card)) == 4

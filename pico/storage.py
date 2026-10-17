@@ -143,7 +143,7 @@ class Storage:
         """Lines discarded in the current outage, reported by the next drain."""
 
         self._records_since_last_flush: int = 0
-        self._last_flush_time: int = time.time()
+        self._last_flush_ms: int = time.ticks_ms()
         self._last_err: str | None = None
 
     # Class Lifecycle functions
@@ -311,14 +311,21 @@ class Storage:
 
         Either because of the amount of records or time since the last flush.
 
+        The time bound runs on ticks_ms, never on time.time(): the wall clock
+        jumps from the 2000 epoch to the real date at the first NTP sync, and
+        again at every correction, which would fire the bound at once or
+        never. Ticks wrap after about 12.4 days, so they are only ever
+        compared through ticks_diff. That stays correct for differences up
+        to half the period; a write after more than about 6.2 days of
+        silence may see a wrong sign, which only defers the flush to the
+        record bound.
+
         :return: True if the log file was flushed, False otherwise.
         :rtype: bool
         """
-        current_flush_policy = flush_policy(self.uplink_status)
-        if (
-            self._records_since_last_flush >= current_flush_policy[0]
-            or time.time() - self._last_flush_time >= current_flush_policy[1]
-        ):
+        records, seconds = flush_policy(self.uplink_status)
+        elapsed_ms: int = time.ticks_diff(time.ticks_ms(), self._last_flush_ms)
+        if self._records_since_last_flush >= records or elapsed_ms >= seconds * 1000:
             self._flush()
             return True
 
@@ -328,7 +335,7 @@ class Storage:
         """Pushes the log file to the card and restarts both flush bounds."""
         self._log_file.flush()
         self._records_since_last_flush = 0
-        self._last_flush_time = time.time()
+        self._last_flush_ms = time.ticks_ms()
 
     def _rotate_if_needed(self) -> bool:
         """
