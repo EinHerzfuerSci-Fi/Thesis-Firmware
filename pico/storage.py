@@ -8,7 +8,8 @@ import time
 
 import sd_driver
 from config import (
-    ERR_BUFFER_RECORDS,
+    LOG_BUFFER_BYTES,
+    LOG_BUFFER_RECORDS,
     LOG_DIR,
     LOG_ROTATE_BYTES,
     SD_MOUNT_POINT,
@@ -18,6 +19,7 @@ from datenspec_const import STATE_CONNECTED, STATE_DEGRADED, STATE_DISCONNECTED
 from micropython import const
 
 _EEXIST: int = const(17)
+_ENOMEM: int = const(12)
 _EINVAL: int = const(22)
 
 # =====================================================================
@@ -73,10 +75,14 @@ class Storage:
         driver=sd_driver,
         mount_point: str = SD_MOUNT_POINT,
         on_Event: bool = True,
+        buffer_cap: int = LOG_BUFFER_RECORDS,
+        buffer_bytes: int = LOG_BUFFER_BYTES,
     ):
         self._driver = driver
         self._mount_point: str = mount_point
         self._on_Event: bool = on_Event
+        self._buffer_cap: int = buffer_cap
+        self._buffer_max_bytes: int = buffer_bytes
 
         self.uplink_status = False
         """Status of the MQTT Uplink."""
@@ -89,9 +95,13 @@ class Storage:
         """Path to the log file. Given as a string."""
 
         self._buffer: list = []
-        """Serialised lines of records that have not reached the card yet."""
-        self._err_buffer: list = []
-        """Serialised lines of error records, kept small."""
+        """Serialised lines not yet on the card, oldest first, any kind."""
+        self._buffer_bytes: int = 0
+        """Sum of the line lengths in _buffer, kept in step with it."""
+        self._dropped: int = 0
+        """Lines discarded from a full buffer since this object was created."""
+        self._dropped_since_drain: int = 0
+        """Lines discarded in the current outage, reported by the next drain."""
 
         self._records_since_last_flush: int = 0
         self._last_flush_time: int = time.time()
@@ -135,16 +145,22 @@ class Storage:
         """
         Records an error event with associated reason, error code, and metadata.
 
-        This method logs error details and emits every error record. It maintains a buffer
-        of recent error records and ensures deduplication of consecutive identical errors
-        in the buffer.
-        If the buffer limit is exceeded, the oldest record is removed.
+        Every error is printed. Only the first of a run of identical errors
+        goes into the buffer, so a card that fails the same way on every
+        write costs one line, not one per record.
 
         :param reason: A string describing the reason for the error.
         :param error_code: A numerical code representing the error type.
         :return: None
         """
+        error_line: str = self._error_line(reason, error_code)
         error_key = "{}:{}".format(reason, error_code)
+        if self._last_err != error_key:
+            self._last_err = error_key
+            self._buffer_line(error_line)
+
+    def _error_line(self, reason: str, error_code: int) -> str:
+        """Builds and prints one error line without storing it anywhere."""
         error_line: str = _dumps(
             {
                 "ts": time.time(),
@@ -155,13 +171,35 @@ class Storage:
             }
         )
         print(error_line)
-        if self._last_err != error_key:
-            # The error buffer lifes in the RAM, therefore it needs to be kept small
-            # Because of this repeated errors are not logged in it.
-            self._last_err = error_key
-            if len(self._err_buffer) >= ERR_BUFFER_RECORDS:
-                self._err_buffer.pop(0)
-            self._err_buffer.append(error_line)
+        return error_line
+
+    def _buffer_line(self, line: str) -> None:
+        """
+        Appends one line to the RAM buffer, dropping the oldest when full.
+
+        Bounded twice: by records, because that is what tele.buf reports,
+        and by bytes, because that is what runs out. A data record with all
+        its captures is over a kilobyte, so the record bound alone would
+        allow more than the heap holds.
+
+        Drops are only counted here. Reporting them as a buffered line would
+        not work: in a long outage that line is the oldest one and gets
+        dropped itself. The next drain reports the count instead.
+
+        :param line: A serialised record without newline
+        :return: None
+        """
+        self._buffer.append(line)
+        self._buffer_bytes += len(line)
+
+        # The newest line always stays, even if it alone exceeds the bound.
+        while len(self._buffer) > 1 and (
+            len(self._buffer) > self._buffer_cap
+            or self._buffer_bytes > self._buffer_max_bytes
+        ):
+            self._buffer_bytes -= len(self._buffer.pop(0))
+            self._dropped += 1
+            self._dropped_since_drain += 1
 
     def _degrade(self, reason: str, error_code: int) -> None:
         """
@@ -224,20 +262,36 @@ class Storage:
 
     def _drain_buffers(self) -> bool:
         """
-        Replays both RAM buffers into the log file and clears them.
+        Replays the RAM buffer into the log file in arrival order and clears it.
 
-        :return: True if both buffers reached the card, False on degradation
+        If lines were dropped during the outage, the replay opens with one
+        error line saying how many: the gap it explains sits right before
+        the oldest surviving line. It is written straight to the card, never
+        buffered, so it cannot be dropped in turn.
+
+        If the card fails halfway, the whole buffer is kept and replayed
+        again on the next mount. The lines that did land are then on the
+        card twice, which the pipeline resolves by (dev, boot, k, seq).
+
+        :return: True if the buffer reached the card, False on degradation
         :rtype: bool
         """
         if self._state != CONNECTED:
             return False
 
-        if not self._buffer and not self._err_buffer:
+        if not self._buffer and not self._dropped_since_drain:
             return True
 
         try:
-            for line in self._err_buffer:
-                self._write_line(line)
+            if self._dropped_since_drain:
+                self._write_line(
+                    self._error_line(
+                        "buffer_overflow: {} lines dropped".format(
+                            self._dropped_since_drain
+                        ),
+                        _ENOMEM,
+                    )
+                )
             for line in self._buffer:
                 self._write_line(line)
             self._flush()
@@ -245,8 +299,9 @@ class Storage:
             self._degrade("drain", e.args[0] if e.args else 0)
             return False
 
-        self._err_buffer = []
         self._buffer = []
+        self._buffer_bytes = 0
+        self._dropped_since_drain = 0
         return True
 
     def _write(self, line: str, flush: bool) -> bool:
@@ -275,7 +330,7 @@ class Storage:
 
         # not an else statement to catch possible degradation above
         if self._state != CONNECTED:
-            self._buffer.append(line)
+            self._buffer_line(line)
             return False
 
         return True
@@ -331,6 +386,32 @@ class Storage:
         :rtype: str
         """
         return _STATE_NAMES[self._state]
+
+    # Buffer, for tele.buf
+
+    @property
+    def buffer_fill(self) -> int:
+        """
+        Records currently waiting in RAM for the card; tele.buf.fill.
+
+        Never above buffer_cap: the bound is enforced on every append.
+        """
+        return len(self._buffer)
+
+    @property
+    def buffer_cap(self) -> int:
+        """
+        Buffer capacity in records; tele.buf.cap.
+
+        The byte bound can make the buffer drop lines before fill reaches
+        this, when the records are large.
+        """
+        return self._buffer_cap
+
+    @property
+    def dropped(self) -> int:
+        """Lines discarded from a full buffer since boot."""
+        return self._dropped
 
     # SD Card Lifecycle functions
 

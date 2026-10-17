@@ -272,15 +272,21 @@ LOG_FLUSH_SECONDS_ONLINE = 60
 LOG_FLUSH_RECORDS_OFFLINE = 4
 LOG_FLUSH_SECONDS_OFFLINE = 30
 
-# RAM ring buffer held while the card is unavailable. It only carries data when
-# the card and the uplink are down at the same time, and it is replayed into the
-# log once the card returns so the backup has no hole where the card was absent.
-# Sized in minutes because that is the guarantee we reason about; deriving the
-# record count keeps that guarantee honest if SAMPLE_INTERVAL changes.
+# RAM ring buffer held while the card is unavailable. Every record and error
+# line goes into it, in arrival order, and it is replayed into the log once the
+# card returns so the backup has no hole where the card was absent. When it is
+# full the oldest line is dropped. Sized in minutes because that is the
+# guarantee we reason about; deriving the record count keeps that guarantee
+# honest if SAMPLE_INTERVAL changes. This count is what tele.buf.cap reports.
 LOG_BUFFER_MINUTES = 15
 LOG_BUFFER_RECORDS = LOG_BUFFER_MINUTES * 60 // SAMPLE_INTERVAL
 
-ERR_BUFFER_RECORDS = 20
+# The bound that actually protects the heap. A data record with all its
+# TCS3448 captures serialises to about 1.2 kB, so 180 of them would not fit
+# next to the WLAN and MQTT buffers. Whichever bound is hit first drops lines,
+# which makes the minute guarantee above hold only for small records.
+# Starting value: tune it against gc.mem_free() during a card-out test.
+LOG_BUFFER_BYTES = 48_000
 
 # On device log location and the size at which a file is rotated.
 LOG_DIR = SD_MOUNT_POINT + "/log"

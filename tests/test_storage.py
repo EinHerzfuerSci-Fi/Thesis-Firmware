@@ -36,8 +36,12 @@ def log_lines(card: FakeSdDriver) -> list[str]:
     return lines
 
 
+def buffered(store: Storage) -> list[dict]:
+    return [json.loads(line) for line in store._buffer]
+
+
 def errors(store: Storage) -> list[dict]:
-    return [json.loads(line) for line in store._err_buffer]
+    return [r for r in buffered(store) if r.get("lvl") == "err"]
 
 
 # ---------------------------------------------------------------------
@@ -187,7 +191,9 @@ def test_write_failure_degrades_and_keeps_line(store, card):
     store._log_file = FailingFile(store._log_file, fail_write=EIO)
     line = store.write_record({"k": "data", "seq": 0})
     assert store.state_name == "DEGRADED"
-    assert store._buffer == [line]
+    # The error is detected while writing, so it is buffered just before
+    # the line that triggered it.
+    assert store._buffer[-1] == line
     assert card.unmount_calls == 1
     err = errors(store)[-1]
     assert (err["reason"], err["code"], err["state"]) == ("write", EIO, "DEGRADED")
@@ -201,7 +207,7 @@ def test_flush_failure_on_forced_flush_degrades(store, card):
     assert errors(store)[-1]["reason"] == "flush"
     # Written but never flushed: kept for the replay. A duplicate line after
     # the remount is allowed, the pipeline deduplicates by (dev, boot, k, seq).
-    assert store._buffer == [line]
+    assert store._buffer[-1] == line
 
 
 def test_remount_after_degrade_replays_buffer(store, card):
@@ -212,3 +218,136 @@ def test_remount_after_degrade_replays_buffer(store, card):
     assert store.state_name == "CONNECTED"
     assert store._buffer == []
     assert line in log_lines(card)
+
+
+# ---------------------------------------------------------------------
+# Bounded, ordered buffer
+# ---------------------------------------------------------------------
+
+
+def small_store(card, cap=1000, max_bytes=1_000_000) -> Storage:
+    return Storage(
+        driver=card, mount_point=card.root, buffer_cap=cap, buffer_bytes=max_bytes
+    )
+
+
+def assert_buffer_invariants(store: Storage) -> None:
+    assert store.buffer_fill <= store.buffer_cap
+    assert store._buffer_bytes == sum(len(line) for line in store._buffer)
+
+
+def test_fill_never_exceeds_cap(card):
+    store = small_store(card, cap=3)
+    for seq in range(10):
+        store.write_record({"k": "data", "seq": seq})
+        assert_buffer_invariants(store)
+    assert store.buffer_fill == 3
+    assert store.buffer_cap == 3
+
+
+def test_overflow_drops_oldest_and_keeps_newest(card):
+    store = small_store(card, cap=4)
+    for seq in range(10):
+        store.write_record({"k": "data", "seq": seq})
+    seqs = [r["seq"] for r in buffered(store) if r.get("k") == "data"]
+    assert seqs == sorted(seqs)
+    assert seqs[-1] == 9
+    assert store.dropped == 10 - 4
+
+
+def test_byte_bound_drops_before_record_bound(card):
+    store = small_store(card, cap=1000, max_bytes=200)
+    for seq in range(20):
+        store.write_record({"k": "data", "seq": seq, "pad": "x" * 30})
+        assert store._buffer_bytes <= 200
+        assert_buffer_invariants(store)
+    assert store.buffer_fill < 20
+    assert store.dropped > 0
+
+
+def test_a_line_larger_than_the_byte_bound_is_still_kept(card):
+    store = small_store(card, max_bytes=10)
+    line = store.write_record({"k": "data", "seq": 0, "pad": "x" * 50})
+    assert store._buffer == [line]
+
+
+def test_overflow_is_reported_once_when_the_card_returns(card):
+    store = small_store(card, cap=5)
+    for seq in range(50):
+        store.write_record({"k": "data", "seq": seq})
+    # Nothing in RAM says so yet: a buffered report would be dropped too.
+    assert errors(store) == []
+    assert store.dropped == 45
+
+    store.mount()
+    first, *rest = map(json.loads, log_lines(card))
+    assert first["reason"] == "buffer_overflow: 45 lines dropped"
+    assert first["code"] == 12
+    assert [r["seq"] for r in rest] == [45, 46, 47, 48, 49]
+
+
+def test_each_outage_reports_its_own_drops(card):
+    store = small_store(card, cap=2)
+    for seq in range(5):
+        store.write_record({"k": "data", "seq": seq})
+    store.mount()
+    store.unmount()
+    for seq in range(5, 8):
+        store.write_record({"k": "data", "seq": seq})
+    store.mount()
+    reports = [
+        r["reason"]
+        for r in map(json.loads, log_lines(card))
+        if r.get("lvl") == "err"
+    ]
+    assert reports == [
+        "buffer_overflow: 3 lines dropped",
+        "buffer_overflow: 1 lines dropped",
+    ]
+    assert store.dropped == 4
+
+
+def test_no_overflow_means_no_report(store, card):
+    store.write_record({"k": "data", "seq": 0})
+    store.mount()
+    assert [json.loads(line)["k"] for line in log_lines(card)] == ["data"]
+
+
+def test_errors_and_data_replay_in_arrival_order(store, card):
+    store.mount()
+    store.write_record({"k": "data", "seq": 0}, flush=True)
+    store._log_file = FailingFile(store._log_file, fail_write=EIO)
+    store.write_record({"k": "data", "seq": 1})  # degrades
+    store.write_record({"k": "data", "seq": 2})
+    store.mount()
+    order = [
+        r.get("seq") if r.get("k") == "data" else r["reason"]
+        for r in map(json.loads, log_lines(card))
+    ]
+    assert order == [0, "write", 1, 2]
+
+
+def test_drain_empties_buffer_and_byte_count(store, card):
+    store.write_record({"k": "data", "seq": 0})
+    store.mount()
+    assert store.buffer_fill == 0
+    assert store._buffer_bytes == 0
+
+
+def test_failed_drain_keeps_the_drop_count_for_the_next_one(card):
+    store = small_store(card, cap=2)
+    store.mount()
+    for seq in range(4):
+        store._buffer_line(json.dumps({"k": "data", "seq": seq}))
+    store._log_file = FailingFile(store._log_file, fail_write=EIO)
+    assert store._drain_buffers() is False
+    # 2 from the overflow, 1 pushed out by the drain error itself.
+    assert store._dropped_since_drain == 3
+
+    assert store.mount() is True
+    reports = [
+        r["reason"]
+        for r in map(json.loads, log_lines(card))
+        if r.get("reason", "").startswith("buffer_overflow")
+    ]
+    assert reports == ["buffer_overflow: 3 lines dropped"]
