@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import storage as storage_module
 from datenspec.models import parse_record
-from fake_sd import EIO, ENODEV, FailingFile, FakeSdDriver
+from fake_sd import EIO, ENODEV, ENOSPC, FailingFile, FakeFlash, FakeSdDriver
 from storage import CONNECTED, DEGRADED, DISCONNECTED, Storage
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -19,6 +19,19 @@ def card(tmp_path, monkeypatch):
     root = tmp_path / "sd"
     monkeypatch.setattr(storage_module, "LOG_DIR", str(root / "log"))
     return FakeSdDriver(str(root))
+
+
+@pytest.fixture(autouse=True)
+def flash(tmp_path, monkeypatch):
+    """
+    The flash buffer in tmp_path, for every test.
+
+    Autouse so that no test, whatever Storage it builds, writes to the
+    real /buf_a.jsonl of the machine running the tests.
+    """
+    fake = FakeFlash(str(tmp_path / "flash"))
+    fake.install(monkeypatch, storage_module)
+    return fake
 
 
 class ErrorSink:
@@ -62,6 +75,10 @@ def sink():
 
 
 def make_store(card, sink, **kwargs) -> Storage:
+    # Flash off unless a test asks for it: most tests here are about the RAM
+    # buffer, which is what Storage falls back to when flash fails. The flash
+    # tier has its own tests below and its own fixture, flash_store.
+    kwargs.setdefault("flash_bytes", 0)
     store = Storage(driver=card, mount_point=card.root, on_error=sink, **kwargs)
     sink.store = store
     return store
@@ -458,7 +475,9 @@ def test_a_failing_receiver_does_not_break_storage(card, capsys):
     def broken(*args):
         raise RuntimeError("builder bug")
 
-    store = Storage(driver=card, mount_point=card.root, on_error=broken)
+    store = Storage(
+        driver=card, mount_point=card.root, on_error=broken, flash_bytes=0
+    )
     store.mount()
     store._log_file = FailingFile(store._log_file, fail_write=EIO)
     line = store.write_record({"k": "data", "seq": 0})
@@ -743,6 +762,449 @@ def test_statvfs_failure_degrades(store, card, sink, monkeypatch):
 
 
 # ---------------------------------------------------------------------
+# Flash buffer
+# ---------------------------------------------------------------------
+
+# Halves of 100 bytes: a {"k":"data","seq":N} line is 21 or 22 bytes with
+# its newline, so a half takes five lines before the next one switches.
+SMALL_FLASH = 200
+HALF = SMALL_FLASH // 2
+
+
+def flash_store(card, sink=None, flash_bytes=100_000, **kwargs) -> Storage:
+    return make_store(card, sink or ErrorSink(), flash_bytes=flash_bytes, **kwargs)
+
+
+def data(seq: int) -> dict:
+    return {"k": "data", "seq": seq}
+
+
+def seqs_of(lines: list[str]) -> list[int]:
+    return [json.loads(line)["seq"] for line in lines if kind_of(line) == "data"]
+
+
+def arrival_order(lines: list[str]) -> list:
+    """Data records as their seq, err records as their reason."""
+    return [
+        r["seq"] if r["k"] == "data" else r["reason"] for r in map(json.loads, lines)
+    ]
+
+
+def test_default_storage_buffers_in_flash(card, flash):
+    import config
+
+    store = Storage(driver=card, mount_point=card.root, on_error=ErrorSink())
+    assert store._flash_cap == config.LOG_FLASH_BUFFER_BYTES == 128_000
+    line = store.write_record(data(0))
+    assert flash.lines(0) == [line]
+    assert store._buffer == []
+
+
+def test_lines_go_to_flash_not_ram_while_the_card_is_missing(card, flash):
+    store = flash_store(card)
+    lines = [store.write_record(data(seq)) for seq in range(3)]
+    assert flash.lines(0) == lines
+    assert not flash.exists(1)
+    assert store._buffer == []
+    assert store.flash_buffer_bytes == sum(len(line) + 1 for line in lines)
+    assert log_lines(card) == []
+
+
+def test_flash_is_untouched_while_connected(card, flash):
+    store = flash_store(card)
+    store.mount()
+    for seq in range(5):
+        store.write_record(data(seq))
+    assert flash.writes == 0
+    assert not flash.exists(0) and not flash.exists(1)
+
+
+def test_tele_buf_reports_only_the_ram_buffer(card, flash):
+    store = flash_store(card, buffer_cap=3)
+    for seq in range(5):
+        store.write_record(data(seq))
+    assert store.flash_buffer_bytes > 0
+    assert store.tele_buf() == {"fill": 0, "cap": 3}
+
+    flash.fail_write = EIO
+    store.write_record(data(5))
+    # The flash_write err record and the line, both in RAM now.
+    assert store.tele_buf() == {"fill": 2, "cap": 3}
+
+
+def test_mount_drains_flash_in_order_and_deletes_the_halves(card, flash):
+    store = flash_store(card)
+    lines = [store.write_record(data(seq)) for seq in range(5)]
+    assert store.mount() is True
+    assert log_lines(card) == lines
+    assert not flash.exists(0) and not flash.exists(1)
+    assert store.flash_buffer_bytes == 0
+
+
+def test_a_full_half_switches_and_never_leaves_two_full_halves(card, flash):
+    store = flash_store(card, flash_bytes=SMALL_FLASH)
+    lines = []
+    for seq in range(40):
+        lines.append(store.write_record(data(seq)))
+        assert not (flash.size(0) >= HALF and flash.size(1) >= HALF)
+        assert store.flash_buffer_bytes == flash.size(0) + flash.size(1)
+        assert store.flash_buffer_bytes < SMALL_FLASH + 22
+    assert store.dropped > 0
+    # What is left is the newest lines, without a gap.
+    kept = flash.lines(0) + flash.lines(1)
+    assert sorted(seqs_of(kept)) == list(range(40 - len(kept), 40))
+    assert len(kept) + store.dropped == 40
+
+
+def test_older_half_drains_first_and_drops_are_reported(card, flash):
+    store = flash_store(card, flash_bytes=SMALL_FLASH)
+    lines = [store.write_record(data(seq)) for seq in range(12)]
+    # 0-4 filled a, 5-9 filled b and pushed a out, 10-11 went to a again:
+    # the older half is b.
+    assert flash.lines(1) == lines[5:10]
+    assert flash.lines(0) == lines[10:]
+
+    store.mount()
+    first, *rest = log_lines(card)
+    assert json.loads(first)["reason"] == "buffer_overflow: 5 lines dropped"
+    assert json.loads(first)["code"] == 12
+    assert rest == lines[5:]
+    assert store.dropped == 5
+
+
+def test_flash_and_ram_drops_add_up_in_one_report(card, flash, sink):
+    store = flash_store(card, sink, flash_bytes=SMALL_FLASH, buffer_cap=2)
+    for seq in range(12):  # 5 dropped from flash
+        store.write_record(data(seq))
+    flash.fail_write = EIO
+    for seq in range(12, 16):  # err record + 4 lines into a RAM of 2
+        store.write_record(data(seq))
+    assert store.dropped == 5 + 3
+
+    store.mount()
+    reports = [
+        r["reason"]
+        for r in err_records(log_lines(card))
+        if r["reason"].startswith("buffer_overflow")
+    ]
+    assert reports == ["buffer_overflow: 8 lines dropped"]
+    assert seqs_of(log_lines(card)) == list(range(5, 12)) + [14, 15]
+
+
+def test_flash_survives_a_reboot_and_drains_at_the_first_mount(card, flash):
+    before = flash_store(card, flash_bytes=SMALL_FLASH)
+    lines = [before.write_record(data(seq)) for seq in range(12)]
+
+    after = flash_store(card, flash_bytes=SMALL_FLASH)  # the next boot
+    assert after.flash_buffer_bytes == before.flash_buffer_bytes
+    assert after.mount() is True
+    # Older half first. The drops happened in the previous boot, whose
+    # counter is gone with it, so there is no report.
+    assert log_lines(card) == lines[5:]
+    assert not flash.exists(0) and not flash.exists(1)
+
+
+def test_after_a_reboot_appending_continues_in_the_newer_half(card, flash):
+    before = flash_store(card, flash_bytes=SMALL_FLASH)
+    lines = [before.write_record(data(seq)) for seq in range(12)]
+
+    after = flash_store(card, flash_bytes=SMALL_FLASH)
+    more = [after.write_record(data(seq)) for seq in range(12, 14)]
+    # b is full, so a is current. Taking b as current would switch at once
+    # and push out a, the newer half.
+    assert flash.lines(1) == lines[5:10]
+    assert flash.lines(0) == lines[10:] + more
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_after_a_reboot_a_partly_filled_half_is_continued(card, flash, index):
+    Path(flash.paths[index]).write_text('{"k":"data","seq":0}\n')
+    store = flash_store(card, flash_bytes=SMALL_FLASH)
+    line = store.write_record(data(1))
+    assert flash.lines(index) == ['{"k":"data","seq":0}', line]
+    assert not flash.exists(1 - index)
+
+
+def test_a_torn_flash_append_is_closed_after_a_reboot(card, flash):
+    before = flash_store(card)
+    first = before.write_record(data(0))
+    flash.torn_write = True
+    before.write_record(data(1))  # reset in the middle of this append
+    flash.torn_write = False
+
+    sink = ErrorSink()
+    after = flash_store(card, sink)
+    line = after.write_record(data(2))
+    assert sink.calls == [
+        ("storage", "repaired unfinished flash line", 0, "DISCONNECTED")
+    ]
+    after.mount()
+    first_on_card, fragment, report, last = log_lines(card)
+    assert first_on_card == first
+    assert kind_of(fragment) is None  # on its own, for readers to skip
+    assert json.loads(report)["reason"] == "repaired unfinished flash line"
+    assert last == line
+
+
+def test_flash_write_failure_falls_back_to_ram_in_arrival_order(card, flash, sink):
+    store = flash_store(card, sink)
+    store.write_record(data(0))
+    flash.fail_write = ENOSPC
+    store.write_record(data(1))
+    flash.fail_write = None  # flash would work again...
+    store.write_record(data(2))
+    assert sink.calls == [("storage", "flash_write", ENOSPC, "DISCONNECTED")]
+    assert seqs_of(flash.lines(0)) == [0]
+    # ...but RAM keeps taking lines until the drain, so it only ever holds
+    # lines newer than all of flash.
+    assert seqs_of(store._buffer) == [1, 2]
+
+    store.mount()
+    assert arrival_order(log_lines(card)) == [0, "flash_write", 1, 2]
+    assert not flash.exists(0)
+
+    store.unmount()  # the next outage uses flash again
+    line = store.write_record(data(3))
+    assert flash.lines(0) == [line]
+    assert store._buffer == []
+
+
+def test_flash_that_cannot_be_opened_falls_back_to_ram(card, flash, sink):
+    flash.fail_open = EIO
+    store = flash_store(card, sink)
+    line = store.write_record(data(0))
+    assert sink.calls == [("storage", "flash_load", EIO, "DISCONNECTED")]
+    assert store._buffer[-1] == line
+
+    flash.fail_open = None
+    store.mount()
+    assert arrival_order(log_lines(card)) == ["flash_load", 0]
+
+
+def test_failed_switch_keeps_both_halves_and_falls_back_to_ram(card, flash, sink):
+    store = flash_store(card, sink, flash_bytes=SMALL_FLASH)
+    lines = [store.write_record(data(seq)) for seq in range(9)]
+    flash.fail_remove = EIO
+    line = store.write_record(data(9))  # needs a pushed out
+    assert sink.reasons == ["flash_switch"]
+    assert flash.lines(0) + flash.lines(1) == lines
+    assert store._buffer[-1] == line
+    assert store.dropped == 0
+
+    flash.fail_remove = None
+    store.mount()
+    assert arrival_order(log_lines(card)) == list(range(9)) + ["flash_switch", 9]
+
+
+def test_flash_read_failure_keeps_the_halves_for_the_next_drain(card, flash, sink):
+    store = flash_store(card, sink)
+    lines = [store.write_record(data(seq)) for seq in range(3)]
+    flash.fail_read = EIO
+    assert store.mount() is True
+    assert store.state_name == "CONNECTED"  # the card is fine
+    assert sink.calls == [("storage", "flash_read", EIO, "CONNECTED")]
+    assert flash.lines(0) == lines
+
+    flash.fail_read = None
+    store.remount()
+    assert arrival_order(log_lines(card)) == ["flash_read", 0, 1, 2]
+    assert not flash.exists(0)
+
+
+def test_failed_clear_replays_the_halves_again(card, flash, sink):
+    store = flash_store(card, sink)
+    for seq in range(3):
+        store.write_record(data(seq))
+    flash.fail_remove = EIO
+    store.mount()
+    assert sink.reasons == ["flash_clear"]
+
+    flash.fail_remove = None
+    store.remount()
+    # Duplicates, which the pipeline resolves; nothing is lost.
+    assert arrival_order(log_lines(card)) == [0, 1, 2, "flash_clear", 0, 1, 2]
+    assert not flash.exists(0)
+
+
+def test_card_failure_during_the_flash_drain_keeps_flash(card, flash, sink):
+    store = flash_store(card, sink)
+    store.mount()
+    lines = [storage_module._dumps(data(seq)) for seq in range(3)]
+    for line in lines:
+        assert store._flash_append(line)
+    store._log_file = FailingFile(store._log_file, fail_write=EIO)
+
+    assert store._drain_buffers() is False
+    assert store.state_name == "DEGRADED"
+    # Nothing deleted; the drain err record joined the lines in flash.
+    assert flash.lines(0)[:3] == lines
+    assert arrival_order(flash.lines(0)) == [0, 1, 2, "drain"]
+
+    assert store.mount() is True
+    assert arrival_order(log_lines(card)) == [0, 1, 2, "drain"]
+    assert not flash.exists(0)
+
+
+def test_flash_off_keeps_everything_in_ram(card, flash):
+    store = flash_store(card, flash_bytes=0)
+    line = store.write_record(data(0))
+    assert store._buffer == [line]
+    assert store.flash_buffer_bytes == 0
+    assert not flash.exists(0)
+
+
+# ---------------------------------------------------------------------
+# position and read_lines
+# ---------------------------------------------------------------------
+
+
+def log_file(card: FakeSdDriver, number: int) -> Path:
+    return Path(card.root) / "log" / f"{number:05d}.jsonl"
+
+
+def read_all(store: Storage, pos: tuple, chunk: int) -> tuple:
+    lines: list[str] = []
+    while True:
+        got, pos = store.read_lines(pos, chunk)
+        assert len(got) <= chunk
+        if not got:
+            return lines, pos
+        lines += got
+
+
+def test_position_is_none_unless_connected(store):
+    assert store.position is None
+    store.mount()
+    assert store.position == (0, 0)
+    store.unmount()
+    assert store.position is None
+
+
+def test_position_is_the_end_of_the_newest_file(store, card, monkeypatch):
+    monkeypatch.setattr(storage_module, "LOG_ROTATE_BYTES", 100)
+    store.mount()
+    for seq in range(12):
+        store.write_record(data(seq), flush=True)
+        number, offset = store.position
+        assert number == len(log_files(card)) - 1
+        assert offset == log_file(card, number).stat().st_size
+
+
+def test_position_counts_bytes_not_characters(store, card):
+    store.mount()
+    # MicroPython's json writes non-ASCII as is; CPython's would escape it.
+    store._write('{"k":"data","unit":"°C"}', True)
+    assert store.position == (0, log_file(card, 0).stat().st_size)
+    assert store.position[1] == len('{"k":"data","unit":"°C"}') + 2
+
+
+def test_read_lines_from_position_sees_only_later_lines(store, card):
+    store.mount()
+    store.write_record(data(0), flush=True)
+    pos = store.position
+    line = store.write_record(data(1), flush=True)
+    assert store.read_lines(pos, 10) == ([line], store.position)
+
+
+def test_read_lines_walks_forward_across_rotated_files(store, card, monkeypatch):
+    monkeypatch.setattr(storage_module, "LOG_ROTATE_BYTES", 100)
+    store.mount()
+    start = store.position
+    lines = [store.write_record(data(seq)) for seq in range(20)]
+    store._flush()
+    assert len(log_files(card)) > 2
+
+    got, pos = read_all(store, start, 3)
+    assert got == lines
+    assert pos == store.position
+
+
+def test_read_lines_respects_max_lines(store, card):
+    store.mount()
+    lines = [store.write_record(data(seq)) for seq in range(5)]
+    store._flush()
+    first, pos = store.read_lines((0, 0), 2)
+    assert first == lines[:2]
+    assert store.read_lines(pos, 0) == ([], pos)
+    rest, _ = store.read_lines(pos, 10)
+    assert rest == lines[2:]
+
+
+def test_read_lines_skips_repaired_fragments(store, card):
+    write_log(card, '{"k":"data","seq":0}\n{"k":"data","se')
+    store.mount()
+    line = store.write_record(data(1), flush=True)
+    got, _ = store.read_lines((0, 0), 10)
+    assert arrival_order(got) == [0, "repaired unfinished last line", 1]
+    assert got[-1] == line
+
+
+def test_read_lines_from_the_middle_of_a_line_skips_its_tail(store, card):
+    store.mount()
+    store.write_record(data(0))
+    line = store.write_record(data(1), flush=True)
+    assert store.read_lines((0, 5), 10)[0] == [line]
+
+
+def test_read_lines_stops_before_an_unfinished_last_line(store, card):
+    store.mount()
+    line = store.write_record(data(0), flush=True)
+    store._file().write('{"k":"data","se')  # being written
+    store._file().flush()
+
+    got, pos = store.read_lines((0, 0), 10)
+    assert got == [line]
+    assert pos == (0, len(line) + 1)
+
+    store._file().write('q":1}\n')
+    store._file().flush()
+    assert store.read_lines(pos, 10)[0] == ['{"k":"data","seq":1}']
+
+
+def test_read_lines_skips_a_fragment_at_the_end_of_an_older_file(
+    store, card, monkeypatch
+):
+    # A full file with a broken last line is never reopened, so no mount
+    # ever closes the fragment.
+    write_log(card, '{"k":"data","seq":0}\n{"k":"da')
+    monkeypatch.setattr(storage_module, "LOG_ROTATE_BYTES", 10)
+    store.mount()
+    line = store.write_record(data(1), flush=True)
+    got, _ = store.read_lines((0, 0), 10)
+    assert got == ['{"k":"data","seq":0}', line]
+
+
+def test_read_lines_moves_past_a_missing_file(store, card, monkeypatch):
+    monkeypatch.setattr(storage_module, "LOG_ROTATE_BYTES", 40)
+    store.mount()
+    lines = [store.write_record(data(seq), flush=True) for seq in range(6)]
+    log_file(card, 1).unlink()
+    got, _ = read_all(store, (1, 0), 10)
+    assert got == lines[4:]
+
+
+def test_read_lines_needs_the_card(store):
+    assert store.read_lines((0, 0), 5) == ([], (0, 0))
+
+
+def test_read_lines_failure_degrades(store, card, sink, monkeypatch):
+    store.mount()
+    line = store.write_record(data(0), flush=True)
+    real_open = open
+
+    def failing_open(path, mode="r", *args, **kwargs):
+        if mode == "rb":
+            raise OSError(EIO, os.strerror(EIO))
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(storage_module, "open", failing_open, raising=False)
+    assert store.read_lines((0, 0), 5) == ([], (0, 0))
+    assert store.state_name == "DEGRADED"
+    assert sink.calls == [("storage", "read_lines", EIO, "DEGRADED")]
+    assert log_lines(card) == [line]
+
+
+# ---------------------------------------------------------------------
 # Datenspec validation: every line Storage produces is a valid record
 # ---------------------------------------------------------------------
 
@@ -765,7 +1227,11 @@ def all_lines(store: Storage, card: FakeSdDriver) -> list[str]:
     """What has reached the card plus what still waits for it."""
     if store.state == CONNECTED:
         store._flush()
-    return log_lines(card) + list(store._buffer)
+    in_flash: list[str] = []
+    for path in storage_module.LOG_FLASH_BUFFER_PATHS:
+        if os.path.exists(path):
+            in_flash += Path(path).read_text().splitlines()
+    return log_lines(card) + in_flash + list(store._buffer)
 
 
 def scenario_mount_failure(store, card, monkeypatch):
@@ -832,6 +1298,75 @@ def test_every_error_path_produces_valid_err_records(
     store, card, sink, monkeypatch, scenario
 ):
     scenario(store, card, monkeypatch)
+    assert sink.calls, "the scenario reported nothing"
+    lines = all_lines(store, card)
+    errs = [line for line in lines if kind_of(line) == "err"]
+    assert len(errs) == len(sink.calls)
+    assert_valid(errs)
+
+
+def flash_scenario_write(store, card, flash):
+    store.write_record(spec_example("data"))
+    flash.fail_write = ENOSPC
+    store.write_record(spec_example("data"))
+
+
+def flash_scenario_load(store, card, flash):
+    flash.fail_open = EIO
+    store.write_record(spec_example("data"))
+
+
+def flash_scenario_switch(store, card, flash):
+    # Every line fills a half, so every write switches.
+    store._flash_cap = 2 * (len(storage_module._dumps(spec_example("data"))) + 1)
+    store.write_record(spec_example("data"))
+    store.write_record(spec_example("data"))
+    flash.fail_remove = EIO
+    store.write_record(spec_example("data"))
+
+
+def flash_scenario_read(store, card, flash):
+    store.write_record(spec_example("data"))
+    flash.fail_read = EIO
+    store.mount()
+
+
+def flash_scenario_clear(store, card, flash):
+    store.write_record(spec_example("data"))
+    flash.fail_remove = EIO
+    store.mount()
+
+
+def flash_scenario_repair(store, card, flash):
+    Path(flash.paths[0]).write_text('{"v":2,"k":"da')
+    store.write_record(spec_example("data"))
+
+
+def flash_scenario_overflow(store, card, flash):
+    store._flash_cap = 4 * (len(storage_module._dumps(spec_example("data"))) + 1)
+    for i in range(10):
+        store.write_record(dict(spec_example("data"), seq=i))
+    store.mount()
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        flash_scenario_write,
+        flash_scenario_load,
+        flash_scenario_switch,
+        flash_scenario_read,
+        flash_scenario_clear,
+        flash_scenario_repair,
+        flash_scenario_overflow,
+    ],
+    ids=lambda f: f.__name__.removeprefix("flash_scenario_"),
+)
+def test_every_flash_error_path_produces_valid_err_records(
+    card, sink, flash, scenario
+):
+    store = flash_store(card, sink)
+    scenario(store, card, flash)
     assert sink.calls, "the scenario reported nothing"
     lines = all_lines(store, card)
     errs = [line for line in lines if kind_of(line) == "err"]
