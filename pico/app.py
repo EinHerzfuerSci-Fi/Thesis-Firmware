@@ -2,15 +2,17 @@
 
 import time
 
+import clock
 import config
 import records
 import version
 
 # from net import wifi
+from alarms import Alarms
 from capture import Cycle
 from config import BOOT_COUNTER_PATH, RUN_COUNTER_PATH
 from counters import FlashCounter
-from datenspec_const import F_DHT22, F_DS18B20, F_TCS3448
+from datenspec_const import F_DHT22, F_DS18B20, F_SEQ, F_TCS3448
 from drivers import dht22, ds18b20
 from drivers.dht22 import DHT22
 from drivers.ds18b20 import DS18B20
@@ -93,7 +95,7 @@ if not spectral_sensor.present:
     print("TCS3448 did not answer: check the I2C wiring")
 
 
-def sample() -> dict:
+def sample() -> tuple:
     """
     Runs one measurement cycle across every sensor.
 
@@ -102,8 +104,11 @@ def sample() -> dict:
     rescanned here, which is what recovers a sensor that was absent at boot or
     lost its line in between.
 
-    :return: The data record's m
-    :rtype: dict
+    The record's up is taken where the captures start, with the ticks their
+    dt counts from, so the data spec's "dt relative to up" holds.
+
+    :return: The data record's m, and its up in ms since boot
+    :rtype: tuple
     """
     if not temperature_bus.sensors:
         temperature_bus.scan()
@@ -114,7 +119,8 @@ def sample() -> dict:
 
     # Other sensors belong here, while the conversion runs.
 
-    spectral = cycle.run() if cycle else None
+    up_ms = clock.now_ms()
+    spectral = cycle.run(_ticks_ms()) if cycle else None
 
     dht22_field = dht22.to_field(security_sensor.read())
     _report("dht22", security_sensor.problem)
@@ -127,11 +133,25 @@ def sample() -> dict:
     ds18b20_field, problem = ds18b20.to_field(readings)
     _report("ds18b20", problem)
 
-    return {
+    m = {
         F_DS18B20: ds18b20_field,
         F_DHT22: dht22_field,
         F_TCS3448: spectral,
     }
+    return m, up_ms
+
+
+def watch() -> tuple:
+    """
+    Reads the DHT22 alone, for the alarms outside a run.
+
+    :return: m.dht22 of the reading, and its time in ms since boot
+    :rtype: tuple
+    """
+    up_ms = clock.now_ms()
+    dht22_field = dht22.to_field(security_sensor.read())
+    _report("dht22", security_sensor.problem)
+    return dht22_field, up_ms
 
 
 # =====================================================================
@@ -144,13 +164,14 @@ records.init(
     FlashCounter(BOOT_COUNTER_PATH, critical=True).next(),
 )
 control = RunControl(FlashCounter(RUN_COUNTER_PATH))
+alarms = Alarms()
 
 
 def emit(built: list) -> None:
     """
     Hands records on; printed until storage and the uplink are wired in.
 
-    :param built: Records from RunControl, in the order they have to leave
+    :param built: Records in the order they have to leave
     :return: None
     """
     for record in built:
@@ -162,15 +183,28 @@ def emit(built: list) -> None:
 # a run started by one is picked up the same way below.
 emit(control.start())
 
-# The profile is read once per cycle: a run that ended and a new one that
-# started between two cycles brings its own interval and captures.
-while control.profile is not None:
+# The loop never ends: inside a run it measures on the run's profile, outside
+# one it keeps reading the DHT22 at the device's interval, so the alarms are
+# watched whether or not a run is active. The profile is read once per cycle:
+# a run that ended and a new one that started between two cycles brings its
+# own interval and captures.
+while True:
     profile = control.profile
-    if cycle is None or cycle.profile is not profile:
-        start_cycle(profile)
     began = _ticks_ms()
-    emit([control.data(sample())])
+    if profile is not None:
+        if cycle is None or cycle.profile is not profile:
+            start_cycle(profile)
+        m, up_ms = sample()
+        record = control.data(m, up_ms)
+        emit([record])
+        # The alerts follow the data record they refer to.
+        emit(alarms.check(m[F_DHT22], record[F_SEQ], up_ms))
+        interval_ms = profile.sample_interval_ms
+    else:
+        dht22_field, up_ms = watch()
+        emit(alarms.check(dht22_field, None, up_ms))
+        interval_ms = config.SAMPLE_INTERVAL * 1000
     emit(control.tick())
-    wait_ms = profile.sample_interval_ms - _ticks_diff(_ticks_ms(), began)
-    if control.profile is not None and wait_ms > 0:
+    wait_ms = interval_ms - _ticks_diff(_ticks_ms(), began)
+    if wait_ms > 0:
         time.sleep_ms(wait_ms)  # type: ignore[attr-defined]

@@ -225,6 +225,15 @@ ALERT_HUMIDITY_HIGH = _device("ALERT_HUMIDITY_HIGH", 0.30)  # %, with 1.0 being 
 ALERT_TEMPERATURE_HIGH = _device("ALERT_TEMPERATURE_HIGH", 42.0)  # °C
 ALERT_TEMPERATURE_LOW = _device("ALERT_TEMPERATURE_LOW", 2.0)  # °C
 
+# How far a value has to move back past its threshold before a raised alarm
+# clears, so a reading that hovers at the threshold does not raise and clear
+# on every sample. Same unit as the threshold.
+ALERT_TEMPERATURE_HYSTERESIS = _device("ALERT_TEMPERATURE_HYSTERESIS", 1.0)  # °C
+ALERT_HUMIDITY_HYSTERESIS = _device("ALERT_HUMIDITY_HYSTERESIS", 0.03)  # fraction
+
+# Severity per alarm, the data spec's sev: frost is what harms the plants.
+ALERT_SEVERITY = {"temp_high": "warn", "temp_low": "crit", "humidity_high": "warn"}
+
 # =====================================================================
 # Sensors General
 # =====================================================================

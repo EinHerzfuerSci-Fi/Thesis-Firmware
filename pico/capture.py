@@ -66,17 +66,20 @@ class Cycle:
         self.sensor = sensor
         self.profile = profile
 
-    def run(self) -> list | None:
+    def run(self, start: int | None = None) -> list | None:
         """
         Takes every capture of the profile once.
 
+        :param start: ticks_ms the captures' dt count from, taken at the
+            data record's up; now if None
         :return: Captures in order, or None if the sensor or a LED failed
         :rtype: list | None
         """
         if not self.sensor.present:
             return None
 
-        start = _ticks_ms()
+        if start is None:
+            start = _ticks_ms()
         captures = []
         for capture in self.profile.captures:
             self.leds.wait_done()
