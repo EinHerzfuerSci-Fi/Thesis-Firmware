@@ -231,6 +231,10 @@ ALERT_TEMPERATURE_LOW = _device("ALERT_TEMPERATURE_LOW", 2.0)  # °C
 
 SAMPLE_INTERVAL = _device("SAMPLE_INTERVAL", 5)  # Seconds
 
+# Duration of a run whose start command has dur null, and of a run started on
+# the device. None runs until a stop command ends it.
+RUN_DUR_DEFAULT = None  # Seconds
+
 # =====================================================================
 # Sensors GPIO
 # =====================================================================

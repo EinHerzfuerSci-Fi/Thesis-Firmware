@@ -20,10 +20,10 @@ A profile looks like this:
 
 Every capture names its illumination, the duty cycle setpoint per LED, and
 the sensor's gain index and integration registers. settle_ms and on_ms hold
-for every capture of the profile: the data spec's info record reports one
-value of each, so a per-capture override could not be told apart from it
-and is refused. The timing, pwm_hz and sample_interval_s default to the
-config's.
+for every capture of the profile: the cfg of the data spec's run start
+record reports one value of each, so a per-capture override could not be
+told apart from it and is refused. The timing, pwm_hz and
+sample_interval_s default to the config's.
 
 Loading validates the profile the way the spec and the hardware limits
 demand, and refuses it with a ProfileError rather than let a run start with
@@ -44,6 +44,13 @@ from config import (
     TCS3448_SMUX_MODE,
 )
 from datenspec_const import (
+    F_CAPTURE,
+    F_DEFAULT,
+    F_NAMES,
+    F_ON_MS,
+    F_SAMPLE_INTERVAL_MS,
+    F_SEQUENCE,
+    F_SETTLE_MS,
     ILL_BLUE,
     ILL_DARK,
     ILL_NIR,
@@ -238,7 +245,7 @@ class Profile:
     # =================================================================
 
     @classmethod
-    def load(cls, name: str = None) -> "Profile":
+    def load(cls, name: str | None = None) -> "Profile":
         """
         Validates one of the profiles in the image.
 
@@ -353,23 +360,47 @@ class Profile:
         """
         return [c.ill for c in self.captures]
 
-    def info(self) -> dict:
+    @property
+    def sample_interval_ms(self) -> int:
         """
-        The capture field of the info record.
+        Time between cycles, as the data spec carries it.
+
+        :return: Milliseconds
+        :rtype: int
+        """
+        return self.sample_interval_s * 1000
+
+    def cfg(self) -> dict:
+        """
+        The cfg field of the run start record: the settings as resolved.
 
         The record has one settle_ms and one on_ms, which is why the profile
         allows no other.
 
-        :return: Fragment for the info record
+        :return: RunConfig of the data spec
         :rtype: dict
         """
         return {
-            "capture": {
-                "sequence": self.sequence,
-                "settle_ms": self.settle_ms,
-                "on_ms": self.on_ms,
-            }
+            F_SAMPLE_INTERVAL_MS: self.sample_interval_ms,
+            F_CAPTURE: {
+                F_SEQUENCE: self.sequence,
+                F_SETTLE_MS: self.settle_ms,
+                F_ON_MS: self.on_ms,
+            },
         }
+
+
+def profiles_info() -> dict:
+    """
+    The profiles group of the info record: what a start command can name.
+
+    The settings themselves are not repeated there; a run's cfg carries the
+    ones it measures with.
+
+    :return: InfoProfiles of the data spec
+    :rtype: dict
+    """
+    return {F_NAMES: Profile.names(), F_DEFAULT: profiles.DEFAULT}
 
 
 def _int(data: dict, key: str, default: int, minimum: int) -> int:
