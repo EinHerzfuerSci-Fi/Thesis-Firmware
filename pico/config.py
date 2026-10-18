@@ -1,19 +1,26 @@
 """
-Device Configuration file for Raspberry Pi Pico 2 W.
+Configuration of the firmware on the Raspberry Pi Pico 2 W.
 
-Do not include any secrets here. As this file will be version controlled.
-Values that differ between devices are not edited here either: they are
-overridden from devices.py, see the section below.
+Three sources, read once at import:
+
+- this file, frozen into the image: every default, and everything that is
+  the same on every device;
+- /secrets.json on the device filesystem: Wi-Fi networks, the MQTT
+  password and the server addresses, never versioned;
+- /devices.py on the device filesystem: the per-device overrides, only
+  for names read through _device() below.
+
+No secrets in here: this file is versioned. Values that differ between
+devices are not edited here either, but set in configs/devices/<name>.py.
+
+Pins are GPIO numbers (the GPxx on the pinout), not physical pin numbers.
 """
 
 import json
 import sys
 
-import rp2  # type: ignore[import-untyped]
 import ubinascii  # type: ignore[import-not-found]
-from machine import ADC, I2C, SPI, Pin, unique_id
-
-# Pins are referenced by there GPIO number, not the physical pin number
+from machine import unique_id
 
 # =====================================================================
 # Secrets: loaded from secrets.json at runtime
@@ -32,10 +39,14 @@ SECRETS_FILE = "secrets.json"
 
 def load_secrets(file: str = SECRETS_FILE) -> dict:
     """
-    Loading secrets from file.
+    Reads the secrets file.
 
-    :param file:
-    :return: None
+    A missing or unreadable file is not fatal: the device then boots without
+    Wi-Fi and stores on the card only, which the boot log says.
+
+    :param file: Path of the secrets file on the device
+    :return: The secrets, or an empty dict if the file could not be read
+    :rtype: dict
     """
     try:
         with open(file) as f:
@@ -76,7 +87,7 @@ def _device(name: str, default):
 
 
 # =====================================================================
-# Powermanagment
+# Power management
 # =====================================================================
 
 # Battery deployment. In v1.0.0 this only switches the Wi-Fi to its power
@@ -90,8 +101,9 @@ BATTERY_POWERED = _device("BATTERY_POWERED", False)
 
 # Hardware watchdog timeout in ms, started with the loop (see watchdog.py).
 # 1000 to 8388 on the rp2 port. It has to outlast the longest single step
-# between two feeds: an MQTT connect that runs into MQTT_SOCKET_TIMEOUT, or
-# a capture cycle with every LED at its LED_MAX_ON_MS. 0 switches it off;
+# between two feeds: an MQTT connect that runs into MQTT_SOCKET_TIMEOUT, the
+# broker discovery after a Wi-Fi join (about 4 s, the watchdog is fed after
+# it), or a capture cycle with every LED at its LED_MAX_ON_MS. 0 switches it off;
 # set that in devices.py for a development board, because a watchdog that
 # runs cannot be stopped and resets the board under the REPL after Ctrl-C.
 WATCHDOG_MS = _device("WATCHDOG_MS", 8000)
@@ -103,20 +115,27 @@ WATCHDOG_MS = _device("WATCHDOG_MS", 8000)
 
 
 def _load_known_networks(secrets: dict) -> list:
+    """
+    The known networks from the secrets, in their declared order.
 
+    :param secrets: The loaded secrets
+    :return: Network entries, empty if the file has none
+    :rtype: list
+    """
     networks = secrets.get("wifi")
     if networks:
-        return [n for n in networks]
-    else:
-        print("WARNING: No WiFi networks could be loaded from file.")
-        return []
+        return list(networks)
+    print("WARNING: No WiFi networks could be loaded from file.")
+    return []
 
 
-# The strongest visible network will be loaded first.
-# Pie Pico 2W does not support multiple simultaneous Wi-Fi Connections.
+# Known networks; the Pico 2 W joins one at a time. At boot the visible ones
+# are tried strongest first (net.wifi.connect scans); in the loop the one
+# last joined comes first and the rest follow in declared order, without a
+# scan, which would block for seconds.
 WIFI_NETWORKS = _load_known_networks(_secrets)
 
-# Seconds to wait before giving up connection attempts.
+# Seconds one network gets to hand out an address before the next is tried.
 WIFI_CONNECT_TIMEOUT = 20
 # Seconds between two rounds of attempts in the loop (see net.wifi.Link),
 # doubling after every round that joins no network, up to the maximum.
@@ -125,13 +144,15 @@ WIFI_RECONNECT_MAX_SECONDS = 300
 # Seconds a lost link is left to the driver, which often rejoins the same
 # access point by itself, before the loop starts joining again.
 WIFI_LINK_GRACE_S = 10
-# Seconds to settle after cycling the interface between two SSIDs.
+# Seconds to settle after cycling the interface between two SSIDs; only in
+# the blocking join at boot, the loop does not cycle the interface.
 WIFI_INTERFACE_RESET_DELAY = 1
 
-# Country code for Wi-Fi to later configure it to follow local regulation.
+# Regulatory domain of the radio: channels and transmit power allowed here.
 WIFI_COUNTRY = _device("WIFI_COUNTRY", "DE")  # Germany
 
-# Sets the Wi-Fi Power managment
+# Power save mode of the radio, a name on network.WLAN. PM_NONE keeps it
+# awake, so a cmd or a PUBACK is not held up by the radio's sleep interval.
 WIFI_POWER_MANAGEMENT = "PM_POWERSAVE" if BATTERY_POWERED else "PM_NONE"
 
 # =====================================================================
@@ -166,7 +187,8 @@ DEVICE_NAME = _secrets.get("device_name") or _get_default_device_name()
 # the offline flush policy below applies at all times.
 MQTT_ENABLED = _device("MQTT_ENABLED", True)
 
-# Fallback if Wi-Fi entry ommits it.
+# Broker for a network entry without "broker". Give an IP address: a host
+# name goes through getaddrinfo, which has no timeout.
 MQTT_BROKER_DEFAULT = _secrets.get("mqtt_broker") or "192.168.0.118"
 
 # Broker discovery for a network entry whose broker is null, meant for the
@@ -183,12 +205,15 @@ MQTT_BROKER_PROBE_HOSTS = 13
 MQTT_BROKER_PROBE_TIMEOUT = 0.3
 
 MQTT_PORT = 1883
-MQTT_PASSWORD = _secrets.get("mqtt_password", "")
-MQTT_KEEPALIVE = 60
 
-# Must be unique per broker; the chip ID guarantees that. It is also the MQTT
-# user name, so the broker ACL can bind each user to its own thesis/{device_id}/.
-MQTT_CLIENT_ID = DEVICE_ID
+# The client ID and the user name are both DEVICE_ID: unique per broker by
+# construction, and the broker ACL can bind each user to its own
+# thesis/{device_id}/. Only the password comes from secrets.json.
+MQTT_PASSWORD = _secrets.get("mqtt_password", "")
+
+# Seconds the broker waits for a packet before it drops the session and
+# publishes the last will ("offline" on thesis/{device_id}/status).
+MQTT_KEEPALIVE = 60
 
 
 def broker_for(net: dict) -> str:
@@ -242,11 +267,12 @@ MQTT_RECONNECT_MAX_SECONDS = 300
 MQTT_PING_MARGIN = 0.5
 
 # =====================================================================
-# Alert-Levels
+# Alerts
 # =====================================================================
-# Sets the levels for alerts
 
-ALERT_HUMIDITY_HIGH = _device("ALERT_HUMIDITY_HIGH", 0.30)  # %, with 1.0 being 100 %
+# Thresholds on the DHT22, the alert's src (see alarms.py); watched inside
+# and outside runs. Humidity is a fraction like m.dht22.rh: 1.0 is 100 %.
+ALERT_HUMIDITY_HIGH = _device("ALERT_HUMIDITY_HIGH", 0.30)  # fraction
 ALERT_TEMPERATURE_HIGH = _device("ALERT_TEMPERATURE_HIGH", 42.0)  # °C
 ALERT_TEMPERATURE_LOW = _device("ALERT_TEMPERATURE_LOW", 2.0)  # °C
 
@@ -260,13 +286,16 @@ ALERT_HUMIDITY_HYSTERESIS = _device("ALERT_HUMIDITY_HYSTERESIS", 0.03)  # fracti
 ALERT_SEVERITY = {"temp_high": "warn", "temp_low": "crit", "humidity_high": "warn"}
 
 # =====================================================================
-# Sensors General
+# Sampling and runs
 # =====================================================================
 
+# Seconds between two cycles outside a run, where only the DHT22 is read for
+# the alerts, and the default for a profile without sample_interval_s. A
+# run's own interval is in its profile and its start record's cfg.
 SAMPLE_INTERVAL = _device("SAMPLE_INTERVAL", 5)  # Seconds
 
-# Duration of a run whose start command has dur null, and of a run started on
-# the device. None runs until a stop command ends it.
+# Duration of a run whose start command has dur null, and of
+# RunControl.start() without one. None runs until a stop command ends it.
 RUN_DUR_DEFAULT = None  # Seconds
 
 # cmd IDs whose ack is kept, so a cmd the broker delivers again (QoS 1) is
@@ -329,8 +358,9 @@ TCS3448_I2C_ADDRESS = 0x59
 TCS3448_ADC_TIME = 29
 TCS3448_ADC_STEP = 599
 
-# Analog gain as the driver's GAIN_X* index: 5 is x16. Raise it in dim light,
-# lower it if the saturation flags in the status word come up.
+# Analog gain as the driver's GAIN_X* index: 5 is x16. Set at boot and
+# reported in info; every capture then sets its own gain from the run's
+# gain control (gain.py), which is what data carries per capture.
 TCS3448_ALS_GAIN = 5
 
 # The gain stages a regulated run may choose from: 16x, 64x and 128x. Kept to
@@ -442,8 +472,8 @@ NTP_RETRY_S = 30
 # SD-Card
 # =====================================================================
 
-# SD-Card is accessed via SPI Interface
-# Keep the position of the SPI interface pins in mind!
+# The card sits on SPI1. SCK, MOSI and MISO have to be pins of that SPI
+# block (see the pinout); CS can be any GPIO.
 SD_SPI_ID = _device("SD_SPI_ID", 1)
 SD_PIN_SCK = _device("SD_PIN_SCK", 10)
 SD_PIN_MOSI = _device("SD_PIN_MOSI", 11)

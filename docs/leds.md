@@ -15,7 +15,7 @@ sagt, und der Duty im Record ist der, den der Pin tatsächlich gefahren hat.
 | LED  | GPIO | State Machine | Stufe hinter dem Pin |
 |------|------|---------------|----------------------|
 | nir  | 16   | PIO0 SM0      | Low-Side-MOSFET mit Vorwiderstand (vorerst direkt am Pin, 150 Ω) |
-| blue | 17   | PIO0 SM1      | Low-Side-MOSFET mit Vorwiderstand an 5 V |
+| blue | 15   | PIO0 SM1      | Low-Side-MOSFET mit Vorwiderstand an 5 V |
 | vis  | 18   | PIO0 SM2      | Konstantstromtreiber mit PWM-Eingang, eigene Versorgung |
 
 Die Pins führen nur einen Logikpegel. Das Pad wird auf 12 mA Treiberstufe

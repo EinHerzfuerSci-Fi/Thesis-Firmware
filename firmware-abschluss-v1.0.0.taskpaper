@@ -103,11 +103,12 @@ Firmware: Thesis-Firmware v1.0.0 fertigstellen (Datenspec v0.3.0) @parallel(fals
 		- Dauertest über mindestens 48 h im Workshop, danach seq-Lücken, mem_free-Verlauf und Reconnects auswerten @estimate(1h)
 			Den ticks_ms-Überlauf (12,4 Tage) im Host-Test mit manipulierter Uhr abdecken statt real abzuwarten.
 	- Phase 8: Abschluss @parallel(true) @estimate(3h)
-		- README: Hardware, Verdrahtung, Deploy, Konfiguration, Betrieb @estimate(1h)
+		- README: Hardware, Verdrahtung, Deploy, Konfiguration, Betrieb @estimate(1h) @done(2026-10-18)
+			Dazu Runs, Profile, Topics und das Verhalten bei Ausfällen. docs/leds.md: blue auf GPIO 15 korrigiert.
 		- secrets_example.json auf das aktuelle Format bringen (wifi-Liste mit broker, mqtt_broker) @estimate(15m) @done(2026-10-18)
 			Mit ntp und ntp_server; die Schlüssel sind in config.py bei SECRETS_FILE beschrieben.
-		- Docstrings und Kommentare in config.py auf den Endstand bringen, ruff ohne Befunde @estimate(30m)
-			ruff ohne Befunde seit 2026-10-18 (per-file-ignore für die PIO-Namen in drivers/leds.py, Submodul ausgeschlossen). config.py-Durchsicht offen.
+		- Docstrings und Kommentare in config.py auf den Endstand bringen, ruff ohne Befunde @estimate(30m) @done(2026-10-18)
+			ruff ohne Befunde (per-file-ignore für die PIO-Namen in drivers/leds.py, Submodul ausgeschlossen). config.py: Modul-Docstring zu den drei Quellen, ungenutzte Imports und MQTT_CLIENT_ID entfernt, veraltete Kommentare (Gain, SAMPLE_INTERVAL, lokaler Start, SPI) korrigiert. Offen als Entscheidung: ALERT_HUMIDITY_HIGH = 0.30.
 		- Branch MQTT nach main mergen, Tag v1.0.0 setzen, FW_VERSION passt zum Tag @estimate(15m)
 		- Alle Geräte mit v1.0.0 flashen und je ein info-Record prüfen @estimate(30m)
 		- Firmware-Architektur und offene Grenzen für die Thesis festhalten (Zustandsautomaten, Pufferung, Zeitbasis, bekannte Einschränkungen) @estimate(1h)

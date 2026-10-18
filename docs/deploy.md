@@ -177,5 +177,3 @@ die LED-Pins auf low und wartet dann 1 s auf BOOTSEL:
   `picotool`, und dass `mpremote exec` eine laufende `app` zuverlässig
   unterbricht. Ebenso der Safe-Mode über BOOTSEL auf dem Pico 2 W und der
   Watchdog-Reset (`reset_cause` `WDT_RESET` im nächsten info).
-- **`version.py` wird noch nicht gelesen:** Erst `records.py` (Phase 1)
-  schreibt `FW_VERSION` als `fw` in den Header.
