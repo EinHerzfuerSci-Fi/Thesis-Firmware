@@ -1,6 +1,6 @@
-# mqtt_helper.py – Anbindung an den MQTT-Broker
+# net/mqtt.py – Anbindung an den MQTT-Broker
 
-`pico/mqtt_helper.py` verbindet den Pico 2 W mit dem MQTT-Broker. Es sendet die
+`pico/net/mqtt.py` verbindet den Pico 2 W mit dem MQTT-Broker. Es sendet die
 Zeilen, die `Storage.write_record` zurückgibt, auf die Topics der Datenspec und
 nimmt Kommandos vom Laptop entgegen. Es baut keine Records und entscheidet
 nichts über Runs.
@@ -31,9 +31,9 @@ Kern der MQTT-Schicht. Die geplanten Phasen B (Flash-Puffer in Storage) und C
 
 ## Aufgabe und Abgrenzung
 
-| Gehört zu mqtt_helper.py | Gehört nicht dazu |
+| Gehört zu net/mqtt.py | Gehört nicht dazu |
 |---|---|
-| Verbindung, Wiederverbindung, Backoff | WLAN (das macht `wifi_helper`; die MQTT-Schicht fragt nur `link_up`) |
+| Verbindung, Wiederverbindung, Backoff | WLAN (das macht `net.wifi`; die MQTT-Schicht fragt nur `link_up`) |
 | Zeilen auf das passende Topic senden | Records bauen oder serialisieren |
 | `status` und Last Will | Runs, Kommandos auswerten, `ack` bauen |
 | Kommandos empfangen und puffern | Dauerhafte Ablage (das ist die SD-Karte) |
@@ -53,12 +53,12 @@ Gründe gegen die Alternativen:
 - **umqtt.robust:** `reconnect()` ist eine Endlosschleife. Ein Logger darf
   nirgends unbegrenzt warten.
 - **mqtt_as:** setzt asyncio in der ganzen Firmware voraus und verwaltet das
-  WLAN selbst, mit nur einer SSID. Das widerspricht `wifi_helper` mit mehreren
+  WLAN selbst, mit nur einer SSID. Das widerspricht `net.wifi` mit mehreren
   Netzen und einem Broker pro Netz. Der Hauptvorteil, QoS-1-Wiederholungen,
   zählt hier wenig, weil die SD-Karte die dauerhafte Kopie hält.
 
 `umqtt.simple` hat Mängel, die ein Logger nicht verträgt. Sie sind in der
-Unterklasse `_Client` korrigiert, nach demselben Muster wie `sd_driver.SDCard`.
+Unterklasse `_Client` korrigiert, nach demselben Muster wie `drivers.sd.SDCard`.
 Die vendorte Datei bleibt so ein direkter Austausch, wenn upstream sich ändert.
 
 | Mangel in umqtt.simple 1.8.1 | Korrektur |
@@ -138,7 +138,7 @@ Broker deshalb nicht alle fünf Minuten vergeblich an.
 
 **Wie `DEGRADED` verlassen wird:** durch einen Neustart, durch `retry()` (etwa
 nach geänderten Zugangsdaten) oder durch `set_broker()`. Letzteres ist wichtig,
-weil `wifi_helper` pro Netz einen eigenen Broker kennt: Eine Ablehnung durch
+weil `net.wifi` pro Netz einen eigenen Broker kennt: Eine Ablehnung durch
 den einen sagt nichts über den nächsten.
 
 **Ein fehlendes WLAN ist kein Brokerfehler.** Meldet `link_up()` `False`,
@@ -451,13 +451,13 @@ dann angepasst.
   dieselben Rückgabewerte sieht wie der `FakeSocket` (`read` liefert `None`
   ohne Daten im nicht blockierenden Modus, wirft `ETIMEDOUT` mit Timeout);
   Broker abschalten, WLAN abschalten, Access Point neu starten.
-- **`wifi_helper.py` (außerhalb dieser Schicht):** Die Broker-Suche hat jetzt
+- **`net/wifi.py` (außerhalb dieser Schicht):** Die Broker-Suche hat jetzt
   ihren `socket`-Import und die Konstanten `MQTT_BROKER_DISCOVERY`,
   `MQTT_BROKER_PROBE_HOSTS` (13, das /28 des iPhone-Hotspots) und
   `MQTT_BROKER_PROBE_TIMEOUT` (0,3 s) in `config.py`. Auf dem Gerät noch nicht
   geprüft: dass der Hotspot den Laptop im Bereich .2 bis .14 vergibt und 0,3 s
   für einen Connect im lokalen Netz reichen.
-- **`pico/lib` und `.gitignore`:** Die Regel `lib/` ignoriert alles in
-  `pico/lib`; vendorte Dateien müssen mit `git add -f` aufgenommen werden.
-  `rtrobot_tcs3448.py` und `LICENSE-rtrobot-tcs3448` sind bisher nicht
-  versioniert, obwohl `pyproject.toml` auf die Lizenzdatei verweist.
+- **`pico/lib` und Lizenz:** `.gitignore` nimmt `pico/lib` jetzt von der Regel
+  `lib/` aus. `rtrobot_tcs3448.py` (GPL) und `LICENSE-rtrobot-tcs3448` sind
+  trotzdem noch nicht versioniert, obwohl `pyproject.toml` auf die Lizenzdatei
+  verweist: Ob GPL-Code in diesem MIT-Repo liegen soll, ist noch zu entscheiden.

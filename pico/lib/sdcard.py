@@ -18,7 +18,7 @@ Example usage on ESP8266:
     os.mount(sd, '/sd')
     os.listdir('/')
 
-Local fixes are applied by subclassing in pico/sd_driver.py, never by editing
+Local fixes are applied by subclassing in pico/drivers/sd.py, never by editing
 this file. Keep it that way and moving to a newer upstream stays a file swap.
 
 Vendored from micropython-lib. Unmodified apart from this header and one

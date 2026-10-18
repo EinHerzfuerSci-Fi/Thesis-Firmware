@@ -3,11 +3,11 @@ from pathlib import Path
 
 import config
 import datenspec_const as dc
-import mqtt_helper
 import pytest
 from datenspec.models import parse_record
 from fake_mqtt import FakeClient
-from mqtt_helper import (
+from net import mqtt as mqtt_helper
+from net.mqtt import (
     CONNECTED,
     DEGRADED,
     DISCONNECTED,

@@ -13,7 +13,7 @@ are distributed under the license reproduced below:
         commit a7fe5c39f39bb52ae3e520ab5c1554c62dcddc29
         retrieved 2026-10-18
         Unmodified. Its corrections live in the _Client subclass in
-        pico/mqtt_helper.py, so this file stays a straight swap.
+        pico/net/mqtt.py, so this file stays a straight swap.
 
 Neither module declares a license of its own in its manifest, so both fall
 under the micropython-lib repository default stated in its LICENSE file:

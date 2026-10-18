@@ -8,7 +8,7 @@ library - the register map, the gain correction matrix, the XYZ conversion and
 the CCT and lux maths - is plain Python that runs unchanged here.
 
 So the vendored library in lib/rtrobot_tcs3448.py is left as RTrobot wrote it,
-and the transport is replaced by subclassing, the same arrangement sd_driver.py
+and the transport is replaced by subclassing, the same arrangement drivers/sd.py
 uses for the vendored SD card driver. The wheel itself cannot be installed:
 MicroPython has no pip, and mip installs .py and .mpy packages, not wheels.
 

@@ -5,11 +5,11 @@ Moves finished lines and received commands, nothing else. Records are built by
 the record builder and stored by storage.py, which hands back the line it wrote;
 publish() sends exactly those bytes, so the stream and the card never disagree.
 Received commands are only queued here; the run logic parses and acts on them.
-Wi-Fi belongs to wifi_helper, which this module only asks through link_up.
+Wi-Fi belongs to net.wifi, which this module only asks through link_up.
 
 Built on the vendored umqtt.simple, left unmodified in lib/umqtt/. Its defects
 that a logger cannot live with are corrected in the _Client subclass below, the
-same way sd_driver.py corrects the vendored SD card driver. umqtt.robust is not
+same way drivers/sd.py corrects the vendored SD card driver. umqtt.robust is not
 used: its reconnect() is an unbounded loop.
 
 Four states. On the wire, in tele.mqtt.state and err.state, the Datenspec only
@@ -726,7 +726,7 @@ class MQTT_Handler:
         """
         Switches to another broker, e.g. after joining another network.
 
-        wifi_helper knows a broker per network, and a refusal from one broker
+        net.wifi knows a broker per network, and a refusal from one broker
         says nothing about the next, so this also leaves DEGRADED.
 
         :param broker: The new broker address
@@ -871,7 +871,7 @@ def self_test(broker: str | None = None) -> None:
     Connects, publishes a marked log line and disconnects.
 
     Assumes the Wi-Fi is already up. Not run on import: call it explicitly, or
-    run this module directly after wifi_helper.connect().
+    run this module directly after net.wifi.connect().
 
     :param broker: Broker address, or None to use the configured default
     :return: None
@@ -891,8 +891,8 @@ def self_test(broker: str | None = None) -> None:
 
 
 if __name__ == "__main__":
-    import wifi_helper
+    from net import wifi
 
-    wlan, net = wifi_helper.connect()
+    wlan, net = wifi.connect()
     print("IP:", wlan.ifconfig()[0])
     self_test(config.broker_for(net) or None)

@@ -19,7 +19,6 @@ import json
 import os
 import time
 
-import sd_driver
 from config import (
     LOG_BUFFER_BYTES,
     LOG_BUFFER_RECORDS,
@@ -31,6 +30,7 @@ from config import (
     flush_policy,
 )
 from datenspec_const import STATE_CONNECTED, STATE_DEGRADED, STATE_DISCONNECTED
+from drivers import sd
 from micropython import const
 
 # MicroPython has no typing module. mypy treats any name TYPE_CHECKING as
@@ -152,7 +152,7 @@ class Storage:
 
     def __init__(
         self,
-        driver=sd_driver,
+        driver=sd,
         mount_point: str = SD_MOUNT_POINT,
         on_Event: bool = True,
         buffer_cap: int = LOG_BUFFER_RECORDS,
@@ -163,7 +163,7 @@ class Storage:
         """
         Sets up an unmounted Storage; nothing touches the card until mount.
 
-        :param driver: The card layer, sd_driver or a stand-in with the same
+        :param driver: The card layer, drivers.sd or a stand-in with the same
             mount(mount_point) and unmount(mount_point) functions
         :param mount_point: Where the card's filesystem is mounted
         :param on_Event: Unused, kept so existing calls do not break
