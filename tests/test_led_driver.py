@@ -12,6 +12,13 @@ from drivers.leds import PROG, Leds, period_cycles, phase_word, pwm_word
 PIO_HZ = 10_000_000
 PWM_HZ = 10_000
 
+LEVEL_BIT = 1 << 15
+
+
+def split(word: int) -> tuple:
+    """A period word as (high cycles, level bit, low cycles) on the pin."""
+    return (word & 0x7FFF) + 2, (word >> 15) & 1, (word >> 16) + 6
+
 
 class TestPeriodCycles:
     def test_default_clock_gives_1000_steps(self):
@@ -29,31 +36,45 @@ class TestPeriodCycles:
         with pytest.raises(ValueError, match="out of range"):
             period_cycles(PIO_HZ, 2_000_000)  # 5 cycles, less than the overhead
         with pytest.raises(ValueError, match="out of range"):
-            period_cycles(125_000_000, 1_000)  # 125000 cycles, over 16 bit
+            period_cycles(125_000_000, 1_000)  # 125000 cycles, over 15 bit
+        assert period_cycles(32_000_000, 1_000) == 32_000  # fits 15 bit
 
 
 class TestPwmWord:
-    def test_full_duty_leaves_the_minimum_low_gap(self):
+    def test_full_duty_holds_the_pin_high_and_reports_1(self):
         word, actual = pwm_word(1.0, 1000)
-        assert word == (995 - 3) | ((5 - 5) << 16)
-        assert actual == 0.995
+        assert word == (994 - 2) | LEVEL_BIT | ((6 - 6) << 16)
+        assert split(word) == (994, 1, 6)
+        assert actual == 1.0
+
+    def test_just_below_full_clamps_to_the_minimum_low_gap(self):
+        word, actual = pwm_word(0.999, 1000)
+        assert split(word) == (994, 0, 6)
+        assert actual == 0.994
 
     def test_half_duty_splits_the_period(self):
         word, actual = pwm_word(0.5, 1000)
-        assert word == (500 - 3) | ((500 - 5) << 16)
+        assert word == (500 - 2) | ((500 - 6) << 16)
         assert actual == 0.5
 
     def test_tiny_duty_clamps_to_the_minimum_high(self):
         word, actual = pwm_word(0.001, 1000)
-        assert word == 0 | ((997 - 5) << 16)
-        assert actual == 0.003
+        assert split(word) == (2, 0, 998)
+        assert actual == 0.002
 
     def test_high_and_low_always_sum_to_the_period(self):
-        for duty in (0.01, 0.25, 0.333, 0.9, 0.999):
-            word, _ = pwm_word(duty, 1000)
-            high = (word & 0xFFFF) + 3
-            low = (word >> 16) + 5
+        for duty in (0.01, 0.25, 0.333, 0.9, 0.999, 1.0):
+            high, _, low = split(pwm_word(duty, 1000)[0])
             assert high + low == 1000
+
+    def test_level_bit_only_for_full_duty(self):
+        for duty in (0.01, 0.5, 0.999):
+            assert split(pwm_word(duty, 1000)[0])[1] == 0
+
+    def test_longest_period_fits_the_high_field(self):
+        period = period_cycles(32_000_000, 1_000)
+        high, level, low = split(pwm_word(1.0, period)[0])
+        assert (high, level, low) == (period - 6, 1, 6)
 
 
 class TestPhaseWord:
@@ -74,7 +95,11 @@ def leds():
 class TestLeds:
     def test_illuminate_reports_what_the_hardware_runs(self, leds):
         setpoints = leds.illuminate({"nir": 1.0}, 20, 200)
-        assert setpoints == {"nir": 0.995, "blue": 0.0, "vis": 0.0}
+        assert setpoints == {"nir": 1.0, "blue": 0.0, "vis": 0.0}
+
+    def test_illuminate_reports_a_dimmed_duty(self, leds):
+        setpoints = leds.illuminate({"vis": 0.2}, 20, 200)
+        assert setpoints == {"nir": 0.0, "blue": 0.0, "vis": 0.2}
 
     def test_dark_settles_by_waiting_out_the_settle_time(self, leds, ticks):
         assert leds.illuminate({}, 20, 200) == {"nir": 0.0, "blue": 0.0, "vis": 0.0}

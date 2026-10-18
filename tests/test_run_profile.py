@@ -221,7 +221,10 @@ class TestRules:
 class TestInfoProfiles:
     def test_group(self, monkeypatch):
         monkeypatch.setitem(profiles.PROFILES, "fast", profile())
-        assert profiles_info() == {"names": ["fast", "standard"], "default": "standard"}
+        assert profiles_info() == {
+            "names": ["dimmed", "fast", "standard"],
+            "default": "standard",
+        }
 
     def test_info_record_with_it_passes_the_spec(self):
         """

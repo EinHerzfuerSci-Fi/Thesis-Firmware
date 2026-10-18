@@ -11,13 +11,14 @@ duty in the record is what the pin actually did.
 
 Per capture a lit channel takes three words from its FIFO:
 
-1. the PWM period, high cycles in bits 0 to 15 and low cycles in 16 to 31,
+1. the PWM period: high cycles in bits 0 to 14, the pin level of the low
+   phase in bit 15 (0, or 1 for a duty of 1.0), low cycles in 16 to 31,
 2. the number of PWM periods in the settle phase, minus one,
 3. the number of PWM periods in the hold phase, minus one.
 
 After the settle phase the state machine raises its IRQ, the cue to start
-the integration. After the hold phase the pin is low and the state machine
-blocks on the next word, so off is the resting state in hardware: a Python
+the integration. After the hold phase the pin is driven low, whatever the
+level bit said, and the state machine blocks on the next word, so off is the resting state in hardware: a Python
 crash mid-pulse cannot leave a LED on. A dark capture sends nothing.
 
 Wiring: the configured pins carry a logic level to the LED stages. The pads
@@ -39,7 +40,7 @@ _sleep_ms = time.sleep_ms  # type: ignore[attr-defined]
 
 # Reported in the info record as pio.prog. Bump it whenever the program or
 # the layout of its FIFO words changes.
-PROG = "led_pwm_gate/1"
+PROG = "led_pwm_gate/2"
 
 # Pad control block (PADS_BANK0 in the RP2350 datasheet): a bank-wide
 # register, then one 32 bit register per GPIO. Drive strength sits in bits
@@ -55,14 +56,17 @@ _SM_PER_PIO = const(4)
 
 # Cycles the gate program spends outside the two countdown loops of a PWM
 # period, fixed by the instructions around them: the pin is high for the
-# high countdown plus 3 cycles and low for the low countdown plus 5. They
-# come off the countdowns so a period is exactly pio_hz / pwm_hz cycles.
-_HIGH_OVERHEAD = const(3)
-_LOW_OVERHEAD = const(5)
+# high countdown plus 2 cycles and at the low level for the low countdown
+# plus 6. They come off the countdowns so a period is exactly
+# pio_hz / pwm_hz cycles.
+_HIGH_OVERHEAD = const(2)
+_LOW_OVERHEAD = const(6)
 _PERIOD_OVERHEAD = const(8)
 
-# A countdown is a 16 bit field of the period word.
-_MAX_COUNT = const(0xFFFF)
+# The high countdown is a 15 bit field of the period word, the low one 16 bit;
+# bit 15 between them is the level of the low phase.
+_MAX_HIGH_COUNT = const(0x7FFF)
+_LEVEL_BIT = const(1 << 15)
 
 
 def set_drive_12ma(gpio: int) -> None:
@@ -94,14 +98,14 @@ def period_cycles(pio_hz: int, pwm_hz: int) -> int:
     :return: Cycles per period
     :rtype: int
     :raises ValueError: If the PWM does not divide the clock, is not a
-        multiple of 1000, or a period does not fit the 16 bit countdowns
+        multiple of 1000, or a period does not fit the countdowns
     """
     if pwm_hz <= 0 or pio_hz % pwm_hz:
         raise ValueError("pwm_hz must divide the state machine clock")
     if pwm_hz % 1000:
         raise ValueError("pwm_hz must be a multiple of 1000")
     period = pio_hz // pwm_hz
-    if not _PERIOD_OVERHEAD < period <= _MAX_COUNT + _PERIOD_OVERHEAD:
+    if not _PERIOD_OVERHEAD < period <= _MAX_HIGH_COUNT + _PERIOD_OVERHEAD:
         raise ValueError("PWM period out of range for the gate program")
     return period
 
@@ -110,21 +114,27 @@ def pwm_word(duty: float, period: int) -> tuple:
     """
     Encodes a duty cycle as the period word and tells what the pin will do.
 
-    The pin cannot be high for fewer than 3 cycles or low for fewer than 5,
-    the overhead of the loop around the countdowns, so a duty is clamped to
-    that range. At 1000 cycles per period that is 0.3 to 99.5 percent, and
-    the top end leaves a 0.5 us gap no LED driver resolves.
+    The pin cannot be high for fewer than 2 cycles or low for fewer than 6,
+    the overhead of the loop around the countdowns, so a duty below 1 is
+    clamped to that range: 0.2 to 99.4 percent at 1000 cycles per period. A
+    duty of 1 sets the level bit instead, which holds the pin high through
+    the low phase too, so full on is a steady level and reported as 1.0.
 
     :param duty: Requested duty cycle, above 0 and up to 1
     :param period: Cycles per period, from period_cycles()
     :return: The FIFO word and the duty the hardware will run
     :rtype: tuple
     """
-    high = round(duty * period)
-    high = min(max(high, _HIGH_OVERHEAD), period - _LOW_OVERHEAD)
+    if duty >= 1:
+        high = period - _LOW_OVERHEAD
+        level, actual = _LEVEL_BIT, 1.0
+    else:
+        high = round(duty * period)
+        high = min(max(high, _HIGH_OVERHEAD), period - _LOW_OVERHEAD)
+        level, actual = 0, high / period
     low = period - high
-    word = (high - _HIGH_OVERHEAD) | ((low - _LOW_OVERHEAD) << 16)
-    return word, high / period
+    word = (high - _HIGH_OVERHEAD) | level | ((low - _LOW_OVERHEAD) << 16)
+    return word, actual
 
 
 def phase_word(ms: int, pwm_hz: int) -> int:
@@ -148,20 +158,27 @@ def phase_word(ms: int, pwm_hz: int) -> int:
 # =====================================================================
 
 
-@rp2.asm_pio(set_init=rp2.PIO.OUT_LOW, out_shiftdir=rp2.PIO.SHIFT_RIGHT)
+# The pin is both the set and the out pin: set drives the high phase, out
+# writes the level bit for the low phase, at the place set(pins, 0) held in
+# version 1, so a period still takes the same number of cycles.
+@rp2.asm_pio(
+    set_init=rp2.PIO.OUT_LOW,
+    out_init=rp2.PIO.OUT_LOW,
+    out_shiftdir=rp2.PIO.SHIFT_RIGHT,
+)
 def _led_pwm_gate():
-    pull(block)  # word 1: high cycles | low cycles << 16
+    pull(block)  # word 1: high cycles | level << 15 | low cycles << 16
     mov(isr, osr)  # kept for the whole capture
     pull(block)  # word 2: settle periods - 1
     mov(y, osr)
     label("settle")
     mov(osr, isr)
-    out(x, 16)
+    out(x, 15)
     set(pins, 1)
     label("settle_on")
     jmp(x_dec, "settle_on")
+    out(pins, 1)  # low phase: 0, or 1 for full on
     out(x, 16)
-    set(pins, 0)
     label("settle_off")
     jmp(x_dec, "settle_off")
     jmp(y_dec, "settle")
@@ -170,15 +187,16 @@ def _led_pwm_gate():
     mov(y, osr)
     label("hold")
     mov(osr, isr)
-    out(x, 16)
+    out(x, 15)
     set(pins, 1)
     label("hold_on")
     jmp(x_dec, "hold_on")
+    out(pins, 1)
     out(x, 16)
-    set(pins, 0)
     label("hold_off")
     jmp(x_dec, "hold_off")
-    jmp(y_dec, "hold")  # pin is low here; wraps to the next capture
+    jmp(y_dec, "hold")
+    set(pins, 0)  # off even after full on; wraps to the next capture
 
 
 # =====================================================================
@@ -217,7 +235,11 @@ class LedChannel:
         self._sm_id = sm_id
         self._pio_hz = pio_hz
         self._sm = rp2.StateMachine(
-            sm_id, _led_pwm_gate, freq=pio_hz, set_base=Pin(pin_id)
+            sm_id,
+            _led_pwm_gate,
+            freq=pio_hz,
+            set_base=Pin(pin_id),
+            out_base=Pin(pin_id),
         )
         self._sm.irq(self._on_settled)
         self._sm.active(1)
@@ -258,7 +280,12 @@ class LedChannel:
         :return: None
         """
         self._sm.active(0)
-        self._sm.init(_led_pwm_gate, freq=self._pio_hz, set_base=Pin(self.pin_id))
+        self._sm.init(
+            _led_pwm_gate,
+            freq=self._pio_hz,
+            set_base=Pin(self.pin_id),
+            out_base=Pin(self.pin_id),
+        )
         self._sm.exec("set(pins, 0)")
         self._sm.irq(self._on_settled)
         self.settled = False

@@ -50,4 +50,42 @@ PROFILES = {
             },
         ],
     },
+    # standard with every LED dimmed by PWM, the profile the PWM is checked
+    # with on the hardware: period, high time and settle IRQ on each pin.
+    "dimmed": {
+        "sample_interval_s": 5,
+        "pwm_hz": 10000,
+        "settle_ms": 20,
+        "on_ms": 200,
+        "captures": [
+            {
+                "ill": "dark",
+                "led": {"nir": 0.0, "blue": 0.0, "vis": 0.0},
+                "gain": 5,
+                "atime": 29,
+                "astep": 599,
+            },
+            {
+                "ill": "nir",
+                "led": {"nir": 0.5, "blue": 0.0, "vis": 0.0},
+                "gain": 5,
+                "atime": 29,
+                "astep": 599,
+            },
+            {
+                "ill": "blue",
+                "led": {"nir": 0.0, "blue": 0.5, "vis": 0.0},
+                "gain": 5,
+                "atime": 29,
+                "astep": 599,
+            },
+            {
+                "ill": "vis",
+                "led": {"nir": 0.0, "blue": 0.0, "vis": 0.2},
+                "gain": 2,
+                "atime": 29,
+                "astep": 599,
+            },
+        ],
+    },
 }
