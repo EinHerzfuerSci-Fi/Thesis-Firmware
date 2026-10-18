@@ -88,14 +88,6 @@ under `lib/`. They have to be checked against GPL-3.0-or-later once the
 submodule is added, in particular the Wi-Fi driver `lib/cyw43-driver`, which
 has a license of its own.
 
-## AHT20 driver
-
-`pico/lib/aht20_f_driver.py`, by fredscave.com, version 1.00 (2024/11), written
-for the micro:bit. The file states no license, so no rights to redistribute it
-are granted. It is not imported by the firmware and not frozen into images,
-but it is in this repository: unless its author grants a license, it has to
-be removed before the repository or its history is published.
-
 ## Firmware images
 
 A UF2 image contains this project's code and the components marked "yes"

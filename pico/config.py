@@ -239,6 +239,10 @@ SAMPLE_INTERVAL = _device("SAMPLE_INTERVAL", 5)  # Seconds
 
 DHT22_PIN_ID = _device("DHT22_PIN_ID", 21)
 
+# The sensor needs 2 s between two reads; asked sooner it fails the checksum
+# or hands back the previous telegram. A property of the part, not of a device.
+DHT22_MIN_INTERVAL_MS = 2000
+
 # DS18B20
 
 # 1-Wire data line. Needs an external 4.7 kOhm pull-up to 3V3; the internal
@@ -298,7 +302,11 @@ TCS3448_SMUX_CYCLES = {0: 1, 2: 2, 3: 3}
 # LEDs and a constant current driver with PWM input for the 3 W one. The pads
 # are switched to 12 mA drive, so the NIR LED can also hang on its pin
 # directly with 150 Ohm in series while the transistor stage is not built.
-LED_PIN_ID = {"nir": 16, "blue": 17, "vis": 18}
+LED_PIN_ID = {
+    "nir": _device("LED_NIR_PIN_ID", 16),
+    "blue": _device("LED_BLUE_PIN_ID", 15),
+    "vis": _device("LED_VIS_PIN_ID", 18),
+}
 LED_SM_ID = {"nir": 0, "blue": 1, "vis": 2}
 
 # Peak wavelength for the info record. The spec requires None for the
@@ -472,8 +480,3 @@ def flush_policy(uplink_up: bool) -> tuple:
 # enough: sys.modules still holds it, and with it every global of devices.py.
 _devices = None
 sys.modules.pop("devices", None)
-
-# LEDs
-LED_NIR_PIN = 16
-LED_BLUE_PIN = 15
-LED_VIS_PIN = 14

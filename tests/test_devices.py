@@ -55,6 +55,11 @@ def test_override_is_used(reload_config):
     assert cfg.DS18B20_PIN_ID == 0  # not overridden
 
 
+def test_led_pins_are_overridden_one_by_one(reload_config):
+    cfg = reload_config(LED_BLUE_PIN_ID=19)
+    assert cfg.LED_PIN_ID == {"nir": 16, "blue": 19, "vis": 18}
+
+
 def test_derived_values_follow_override(reload_config):
     cfg = reload_config(SAMPLE_INTERVAL=10, BATTERY_POWERED=True)
     assert cfg.LOG_BUFFER_RECORDS == cfg.LOG_BUFFER_MINUTES * 60 // 10

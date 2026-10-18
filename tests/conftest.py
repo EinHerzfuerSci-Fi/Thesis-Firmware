@@ -102,6 +102,7 @@ def _install_stubs() -> None:
     # drivers.ds18b20 catches onewire.OneWireError, so it has to be a class.
     _module("onewire", OneWire=_Peripheral, OneWireError=type("OneWireError", (Exception,), {}))
     _module("ds18x20", DS18X20=_Peripheral)
+    _module("dht", DHT22=_Peripheral)
 
 
 class FakeTicks:
