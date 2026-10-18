@@ -132,7 +132,8 @@ def print_error(module: str, reason: str, code: int, state: str | None) -> None:
     Default on_error: prints the error and stores nothing.
 
     The uplink cannot build an err record itself, it has no dev, boot or seq.
-    Until a record builder is passed as on_error, errors only reach the console.
+    Until errors.ErrorReporter is passed as on_error, errors only reach the
+    console.
 
     :param module: err.module, always "mqtt" from this file
     :param reason: err.reason

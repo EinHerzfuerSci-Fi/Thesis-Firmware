@@ -108,7 +108,7 @@ def print_error(module: str, reason: str, code: int, state: str | None) -> None:
     Default on_error: prints the error and stores nothing.
 
     Storage cannot build an err record itself, it has no dev, fw, boot or
-    seq. Until a record builder is passed as on_error, errors only reach the
+    seq. Until errors.ErrorReporter is passed as on_error, errors only reach the
     console.
 
     :param module: err.module, always "storage" from this file
