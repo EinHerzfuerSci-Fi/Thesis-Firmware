@@ -5,7 +5,7 @@ import types
 
 import config
 import pytest
-from conftest import PICO_DIR, REPO_ROOT
+from conftest import REPO_ROOT
 
 _spec = importlib.util.spec_from_file_location(
     "check_devices", REPO_ROOT / "tools" / "check_devices.py"
@@ -87,7 +87,8 @@ def test_overridable_reads_defaults_from_config():
 
 
 def test_example_passes():
-    assert check_devices.check(PICO_DIR / "devices_example.py") == []
+    example = REPO_ROOT / "configs" / "devices" / "example.py"
+    assert check_devices.check(example) == []
 
 
 def test_literals_pass(devices_file):
@@ -121,3 +122,8 @@ def test_main_exit_status(devices_file, tmp_path):
     assert check_devices.main([str(devices_file("SAMPLE_INTERVAL = 10\n"))]) == 0
     assert check_devices.main([str(devices_file("import os\n"))]) == 1
     assert check_devices.main([str(tmp_path / "missing.py")]) == 0
+
+
+def test_main_defaults_to_configs_devices():
+    assert check_devices.main([]) == 0
+    assert check_devices.DEVICES_DIR / "example.py" in check_devices._default_paths()

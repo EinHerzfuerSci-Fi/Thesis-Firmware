@@ -121,7 +121,7 @@ versucht.
 
 ```python
 Storage(
-    driver=sd_driver,
+    driver=sd,
     mount_point=SD_MOUNT_POINT,
     on_Event=True,
     buffer_cap=LOG_BUFFER_RECORDS,
@@ -133,7 +133,7 @@ Storage(
 
 | Parameter | Bedeutung |
 |---|---|
-| `driver` | Kartenschicht mit `mount(mount_point)` und `unmount(mount_point)`. Standard ist `sd_driver`, die Tests geben einen Fake. |
+| `driver` | Kartenschicht mit `mount(mount_point)` und `unmount(mount_point)`. Standard ist `drivers.sd`, die Tests geben einen Fake. |
 | `mount_point` | Einhängepunkt des Dateisystems, Standard `/sd` |
 | `on_Event` | Ungenutzt, nur noch vorhanden, damit bestehende Aufrufe nicht brechen |
 | `buffer_cap` | Obergrenze des RAM-Puffers in Records; das ist `tele.buf.cap` |
@@ -636,7 +636,7 @@ Bei vorhandener Karte schreibt der Flash-Puffer nichts.
 
 ### Abhängigkeiten auf dem Pico
 
-`storage.py` braucht neben `sd_driver.py` und `config.py` die Datei
+`storage.py` braucht neben `drivers/sd.py` und `config.py` die Datei
 `datenspec_const.py` im Root des Pico. Sie ist eine Kopie von
 `Thesis-Datenspec/pico/datenspec_const.py` und darf nicht von Hand geändert
 werden; ein Test schlägt fehl, sobald Kopie und Original voneinander abweichen.
@@ -724,7 +724,7 @@ Folgendes lässt sich nur auf dem Gerät prüfen und ist noch offen:
 
 Außerhalb von Storage, aber damit verbunden:
 
-- `mqtt_helper.publish_record` serialisiert noch selbst. Erst wenn es die von
+- `net.mqtt.publish_record` serialisiert noch selbst. Erst wenn es die von
   `write_record` zurückgegebene Zeile annimmt, tragen Karte und Stream dieselben
   Bytes.
 - Ein Record-Builder als `on_error`-Empfänger fehlt noch. Bis dahin landen

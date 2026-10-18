@@ -1,5 +1,5 @@
 """
-A stand-in for sd_driver that keeps the "card" in a temporary directory.
+A stand-in for drivers.sd that keeps the "card" in a temporary directory.
 
 Mirrors the two functions storage.py calls on the driver. Failures are
 injected by setting an errno on the instance; the next matching call raises
@@ -12,7 +12,7 @@ import os
 
 
 class FakeSdDriver:
-    """In-memory replacement for the sd_driver module."""
+    """In-memory replacement for the drivers.sd module."""
 
     def __init__(self, root: str):
         self.root = root

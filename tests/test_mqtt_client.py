@@ -15,7 +15,7 @@ from fake_mqtt import (
     puback,
     publish_packet,
 )
-from mqtt_helper import _Client
+from net.mqtt import _Client
 from umqtt.simple import MQTTClient
 
 TOPIC = b"thesis/e6614104032b5a2c/cmd"

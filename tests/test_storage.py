@@ -1517,7 +1517,7 @@ def test_storage_imports_without_typing(monkeypatch):
     import sys
 
     monkeypatch.setitem(sys.modules, "typing", None)  # import typing -> error
-    for name in ("storage", "sd_driver"):
+    for name in ("storage", "drivers.sd"):
         monkeypatch.delitem(sys.modules, name, raising=False)
     fresh = importlib.import_module("storage")
     assert fresh.TYPE_CHECKING is False

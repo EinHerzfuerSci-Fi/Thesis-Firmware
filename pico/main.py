@@ -6,9 +6,9 @@ import dht
 import machine
 
 import config
-#import wifi_helper
+#from net import wifi
 from config import DHT22_PIN_ID
-from ds18b20_driver import DS18B20
+from drivers.ds18b20 import DS18B20
 #from storage import Storage
 
 print("awake\n")

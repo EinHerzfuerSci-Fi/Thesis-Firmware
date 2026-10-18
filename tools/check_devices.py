@@ -7,13 +7,19 @@ code, so devices.py may hold nothing but literal assignments to names
 config.py reads through _device(), each with the type of its default.
 
 Usage: python tools/check_devices.py [path/to/devices.py ...]
+Without arguments it checks configs/devices/*.py and pico/devices.py.
 """
 
 import ast
 import sys
 from pathlib import Path
 
-CONFIG = Path(__file__).resolve().parent.parent / "pico" / "config.py"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+CONFIG = REPO_ROOT / "pico" / "config.py"
+# One file per device, versioned; flashing copies one of them to /devices.py.
+DEVICES_DIR = REPO_ROOT / "configs" / "devices"
+# A local copy for uploads from the IDE, ignored by git like secrets.json.
+LOCAL_DEVICES = REPO_ROOT / "pico" / "devices.py"
 
 
 def overridable(config: Path = CONFIG) -> dict:
@@ -95,15 +101,22 @@ def check(path: Path, allowed: dict | None = None) -> list:
     return errors
 
 
+def _default_paths() -> list:
+    paths = sorted(DEVICES_DIR.glob("*.py"))
+    if LOCAL_DEVICES.exists():
+        paths.append(LOCAL_DEVICES)
+    return paths
+
+
 def main(argv: list) -> int:
     """
-    Checks every path given, defaulting to pico/devices.py.
+    Checks every path given, defaulting to every known devices file.
 
     :param argv: Command line arguments without the program name
     :return: Exit status, 1 if any file has a problem
     :rtype: int
     """
-    paths = [Path(a) for a in argv] or [CONFIG.parent / "devices.py"]
+    paths = [Path(a) for a in argv] or _default_paths()
     allowed = overridable()
     failed = False
     for path in paths:

@@ -1,5 +1,5 @@
 """
-Per-device overrides for config.py: copy to devices.py on the device.
+Per-device overrides for config.py: copied to /devices.py on the device.
 
 Only literal assignments are allowed, and only for names config.py reads
 through _device(). Anything else is rejected by tools/check_devices.py, so

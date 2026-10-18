@@ -19,7 +19,7 @@ from machine import ADC, I2C, SPI, Pin, unique_id
 # Secrets: loaded from secrets.json at runtime
 # =====================================================================
 
-# For expected format see secrets_example.json
+# For expected format see configs/secrets_example.json
 
 SECRETS_FILE = "secrets.json"
 
@@ -47,8 +47,8 @@ _secrets = load_secrets()
 
 # This file is frozen into the firmware image and covered by its hash;
 # devices.py stays on the filesystem and is not. To keep the hash meaningful,
-# devices.py holds literal assignments only (see devices_example.py), which
-# tools/check_devices.py enforces before it goes onto a device. Only values
+# devices.py holds literal assignments only (see configs/devices/example.py),
+# which tools/check_devices.py enforces before it goes onto a device. Only values
 # read through _device() below can be overridden; every other name in it is
 # ignored. Without the file every default applies.
 

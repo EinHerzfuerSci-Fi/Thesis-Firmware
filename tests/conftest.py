@@ -59,7 +59,7 @@ def _install_stubs() -> None:
         mount=lambda *a, **k: None,
         umount=lambda *a, **k: None,
     )
-    # sd_driver subclasses sdcard.SDCard at import time.
+    # drivers.sd subclasses sdcard.SDCard at import time.
     _module("sdcard", SDCard=_Peripheral)
 
 
