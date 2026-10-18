@@ -23,6 +23,7 @@ module("datenspec_const.py", base_path="pico")
 module("errors.py", base_path="pico")
 module("profiles.py", base_path="pico")
 module("records.py", base_path="pico")
+module("run_control.py", base_path="pico")
 module("run_profile.py", base_path="pico")
 module("storage.py", base_path="pico")
 module("version.py", base_path="pico")  # written by tools/prepare.py
