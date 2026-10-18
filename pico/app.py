@@ -9,7 +9,7 @@ import config
 #from net import wifi
 from capture import Cycle
 from config import DHT22_PIN_ID, LED_PWM_HZ
-from drivers.ds18b20 import DS18B20
+from drivers.ds18b20 import DS18B20, to_field
 from drivers.leds import Leds
 from drivers.tcs3448 import TCS3448
 from run_profile import Profile, ProfileError
@@ -28,6 +28,10 @@ if temperature_bus.sensors:
     print(f"DS18B20 on the bus: {temperature_bus.sensors}")
 else:
     print("no DS18B20 found: check the data pin and the 4.7k pull-up")
+
+# The DS18B20 problem of the last cycle, so a lasting one is reported once
+# rather than every sample.
+_ds18b20_problem = None
 
 # =====================================================================
 # Spectral captures
@@ -63,10 +67,14 @@ def sample() -> dict:
     :return: One log record for this cycle
     :rtype: dict
     """
+    global _ds18b20_problem
+
     if not temperature_bus.sensors:
         temperature_bus.scan()
 
-    temperature_bus.start_conversion()
+    # False on an empty or failing bus: then no conversion will ever be
+    # ready, and waiting for one would never end.
+    converted = temperature_bus.start_conversion()
 
     # Other sensors belong here, while the conversion runs.
 
@@ -79,13 +87,21 @@ def sample() -> dict:
         print("Security Sensor read error: ", e)
         dht22_temperature = None
 
-    while not temperature_bus.ready():
-        time.sleep_ms(10)
+    if converted:
+        while not temperature_bus.ready():
+            time.sleep_ms(10)
+
+    ds18b20, problem = to_field(temperature_bus.read() if converted else {})
+    if problem != _ds18b20_problem:
+        if problem is not None:
+            # Becomes on_error("ds18b20", ...) once the ErrorReporter is wired in.
+            print("DS18B20:", problem)
+        _ds18b20_problem = problem
 
     return {
         "ts": time.time(),
         "lvl": "data",
-        "ds18b20": temperature_bus.read(),
+        "ds18b20": ds18b20,
         "dht22": dht22_temperature,
         "tcs3448": spectral,
     }

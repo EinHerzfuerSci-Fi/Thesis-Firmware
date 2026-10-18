@@ -32,6 +32,11 @@ _FAMILY_DS18B20 = 0x28
 # one. 9 bit is 0b00, 12 bit is 0b11.
 _CONFIG_RESERVED = 0x1F
 
+# Measuring range of the part, which the data spec also enforces on m.ds18b20.
+# A reading outside it is a corrupted transfer, not a temperature.
+_RANGE_MIN = -55.0
+_RANGE_MAX = 125.0
+
 
 class DS18B20:
     """
@@ -229,6 +234,31 @@ class DS18B20:
         :rtype: str
         """
         return "".join("{:02x}".format(byte) for byte in rom)
+
+
+def to_field(readings: dict) -> tuple:
+    """
+    Shapes one bus read into the data spec's m.ds18b20.
+
+    The spec allows exactly one DS18B20 per device, keyed by the ROM ID that
+    info reports as ds18b20.rom, so the map carries exactly one key. An empty
+    bus is null rather than an empty map. With more than one sensor the
+    reading cannot be attributed: the field is null as well, and the problem
+    comes back for the caller to report as an err record.
+
+    :param readings: Result of DS18B20.read() or measure()
+    :return: (field, problem): the value for m.ds18b20, and an err reason or None
+    :rtype: tuple
+    """
+    if not readings:
+        return None, None
+    if len(readings) > 1:
+        return None, "{} DS18B20 on the bus, expected exactly one".format(len(readings))
+
+    sensor_id, temperature = next(iter(readings.items()))
+    if temperature is not None and not _RANGE_MIN <= temperature <= _RANGE_MAX:
+        temperature = None
+    return {sensor_id: temperature}, None
 
 
 def self_test(pin_id: int = DS18B20_PIN_ID) -> None:
