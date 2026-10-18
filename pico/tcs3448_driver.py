@@ -18,7 +18,7 @@ The module carries the bus pull-ups, so no external resistors are needed.
 
 import time
 
-import rtrobot_tcs3448
+import rtrobot_tcs3448  # type: ignore[import-not-found]
 from config import (
     TCS3448_ADC_STEP,
     TCS3448_ADC_TIME,
@@ -160,6 +160,41 @@ class TCS3448:
         :rtype: float
         """
         return self._device.integration_time_ms
+
+    def start(self, gain: int, atime: int, astep: int) -> bool:
+        """
+        Starts a fresh measurement with these settings.
+
+        The ALS engine is disabled, gain and integration registers written,
+        and the engine enabled again, which restarts the integration from
+        zero. The LED gate's settle IRQ is the moment to call this; the
+        result is valid after the exposure (integration time times the SMUX
+        cycles) and measure() returns it.
+
+        :param gain: Gain index 0 to 12
+        :param atime: ATIME register value
+        :param astep: ASTEP register value
+        :return: True if the sensor took the settings, False if it is gone
+        :rtype: bool
+        """
+        if not self.present:
+            return False
+
+        device = self._device
+        try:
+            device._rtrobot_i2c_write(
+                [device.REG_ENABLE, rtrobot_tcs3448.TCS3448.OPERAT_MODE_PON]
+            )
+            device.als_gain = gain
+            device.adc_time = atime
+            device.adc_step = astep
+            device.set_als_gain()
+            device.set_als_integration()
+            device.set_operate_mode()
+        except OSError:
+            self.present = False
+            return False
+        return True
 
     def measure(self) -> dict | None:
         """

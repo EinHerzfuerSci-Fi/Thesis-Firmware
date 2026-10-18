@@ -1,0 +1,142 @@
+"""
+The capture cycle: what it asks of the LEDs and the sensor, and that the
+list it returns is a tcs3448 field the data spec accepts.
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+from capture import Cycle
+from datenspec.models import parse_record
+from run_profile import Profile
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_PROFILE = REPO_ROOT / "pico" / "profile.json"
+DATA_EXAMPLE = json.loads(
+    (REPO_ROOT / "Thesis-Datenspec" / "examples" / "valid" / "data.jsonl")
+    .read_text()
+    .splitlines()[0]
+)
+
+READING = {
+    "lux": 12.5,
+    "cct": 4500.0,
+    "cie_x": 0.3127,
+    "cie_y": 0.329,
+    "sat": False,
+    "raw": {
+        "f1": 1,
+        "f2": 2,
+        "f3": 3,
+        "f4": 4,
+        "f5": 5,
+        "f6": 6,
+        "f7": 7,
+        "f8": 8,
+        "fz": 9,
+        "fy": 10,
+        "fxl": 11,
+        "nir": 12,
+        "vis": 13,
+    },
+}
+
+
+class FakeLeds:
+    """Records the illuminations and settles at once."""
+
+    def __init__(self):
+        self.calls = []
+        self.cut = False
+
+    def illuminate(self, led, settle_ms, on_ms):
+        self.calls.append((dict(led), settle_ms, on_ms))
+        return {"nir": 0.0, "blue": 0.0, "vis": 0.0} | {
+            k: v for k, v in led.items() if v > 0
+        }
+
+    def wait_settled(self, timeout_ms):
+        return True
+
+    def wait_done(self):
+        pass
+
+    def off(self):
+        self.cut = True
+
+
+class FakeSensor:
+    """Answers after a fixed number of polls, with the reading given."""
+
+    def __init__(self, present=True, polls=2, reading=READING, starts=True):
+        self.present = present
+        self.polls = polls
+        self.reading = reading
+        self.starts = starts
+        self.started = []
+        self._left = 0
+
+    def start(self, gain, atime, astep):
+        self.started.append((gain, atime, astep))
+        self._left = self.polls
+        return self.starts
+
+    def measure(self):
+        if self._left > 0:
+            self._left -= 1
+            return None
+        return self.reading
+
+
+@pytest.fixture
+def profile():
+    return Profile.load(str(DEFAULT_PROFILE))
+
+
+def test_runs_every_capture_in_order(profile):
+    leds, sensor = FakeLeds(), FakeSensor()
+    result = Cycle(leds, sensor, profile).run()
+
+    assert [c["ill"] for c in result] == ["dark", "nir", "blue", "vis"]
+    assert [c["led"] for c in result] == [
+        {"nir": 0.0, "blue": 0.0, "vis": 0.0},
+        {"nir": 1.0, "blue": 0.0, "vis": 0.0},
+        {"nir": 0.0, "blue": 1.0, "vis": 0.0},
+        {"nir": 0.0, "blue": 0.0, "vis": 1.0},
+    ]
+    assert sensor.started == [(5, 29, 599), (5, 29, 599), (5, 29, 599), (2, 29, 599)]
+    assert leds.calls[1] == ({"nir": 1.0, "blue": 0.0, "vis": 0.0}, 20, 200)
+    assert not leds.cut
+
+
+def test_dt_grows_with_the_exposure(profile, ticks):
+    result = Cycle(FakeLeds(), FakeSensor(), profile).run()
+    dts = [c["dt"] for c in result]
+    assert dts[0] == 0
+    assert all(later - earlier >= 150 for earlier, later in zip(dts, dts[1:]))
+
+
+def test_record_passes_the_data_spec(profile):
+    result = Cycle(FakeLeds(), FakeSensor(), profile).run()
+    record = json.loads(json.dumps(DATA_EXAMPLE))
+    record["m"]["tcs3448"] = result
+    parse_record(json.dumps(record))
+
+
+def test_absent_sensor_gives_none_without_touching_the_leds(profile):
+    leds = FakeLeds()
+    assert Cycle(leds, FakeSensor(present=False), profile).run() is None
+    assert leds.calls == []
+
+
+def test_sensor_that_does_not_start_aborts_and_cuts_the_leds(profile):
+    leds = FakeLeds()
+    assert Cycle(leds, FakeSensor(starts=False), profile).run() is None
+    assert leds.cut
+
+
+def test_sensor_that_never_answers_aborts(profile, ticks):
+    leds = FakeLeds()
+    assert Cycle(leds, FakeSensor(polls=10_000), profile).run() is None
+    assert leds.cut

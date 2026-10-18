@@ -7,10 +7,12 @@ import machine
 
 import config
 #import wifi_helper
-from config import DHT22_PIN_ID, LED_SETTLE_MS
+from capture import Cycle
+from config import DHT22_PIN_ID, LED_PWM_HZ
 from ds18b20_driver import DS18B20
-from led_driver import PROG as LED_PROG
-from led_driver import LedGate
+from led_driver import Leds
+from run_profile import Profile, ProfileError
+from tcs3448_driver import TCS3448
 #from storage import Storage
 
 print("awake\n")
@@ -27,10 +29,26 @@ if temperature_bus.sensors:
 else:
     print("no DS18B20 found: check the data pin and the 4.7k pull-up")
 
-# NIR LED test. The gate pulses it with the capture timing every cycle, so
-# the record shows whether the settle IRQ comes back from the PIO.
-nir_led = LedGate()
-print(f"NIR LED gate on GP{nir_led.pin_id}, program {LED_PROG} at {nir_led.hz} Hz")
+# =====================================================================
+# Spectral captures
+# =====================================================================
+
+# The profile decides the captures; without a valid one there are none, and
+# the record carries the sensor as not responding rather than a guess.
+try:
+    profile = Profile.load()
+    print(f"profile {profile.name}: {profile.sequence}")
+except ProfileError as e:
+    print("profile rejected:", e)
+    profile = None
+
+leds = Leds(pwm_hz=profile.pwm_hz if profile else LED_PWM_HZ)
+spectral_sensor = TCS3448()
+cycle = Cycle(leds, spectral_sensor, profile) if profile else None
+
+print(leds.info())
+if not spectral_sensor.present:
+    print("TCS3448 did not answer: check the I2C wiring")
 
 
 def sample() -> dict:
@@ -52,8 +70,7 @@ def sample() -> dict:
 
     # Other sensors belong here, while the conversion runs.
 
-    nir_led.pulse()
-    nir_settled = nir_led.wait_settled(LED_SETTLE_MS + 50)
+    spectral = cycle.run() if cycle else None
 
     try:
         security_sensor.measure()
@@ -70,7 +87,7 @@ def sample() -> dict:
         "lvl": "data",
         "ds18b20": temperature_bus.read(),
         "dht22": dht22_temperature,
-        "nir_led": {"pulses": nir_led.pulses, "settled": nir_settled},
+        "tcs3448": spectral,
     }
 
 for i in range (40):

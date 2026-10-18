@@ -234,33 +234,60 @@ TCS3448_ALS_GAIN = 5
 # stay zero and the colour result is silently wrong.
 TCS3448_SMUX_MODE = 3
 
+# Integration cycles the sensor runs per measurement in each SMUX mode: six
+# channels per cycle, so the 18 channel mode exposes three times as long as
+# the integration time says. This is the time a LED has to stay on.
+TCS3448_SMUX_CYCLES = {0: 1, 2: 2, 3: 3}
+
 # =====================================================================
 # Illumination LEDs
 # =====================================================================
 
-# The LEDs are gated by a PIO state machine rather than from Python, so the
-# on and off edges land where the capture timing says, unmoved by the WLAN
-# driver or the garbage collector. Any GPIO works; once the three LEDs share
-# one state machine they have to be consecutive, so the block starts at 16.
-LED_NIR_PIN_ID = 16
+# IDs are the data spec's: nir, blue, vis. One PIO state machine per LED, all
+# on PIO0, which is free on the Pico 2 W: the wireless driver claims from the
+# highest PIO block downwards and lands on PIO2. The pins only carry a logic
+# level; behind them sit a low-side MOSFET with series resistor for the 5 mm
+# LEDs and a constant current driver with PWM input for the 3 W one. The pads
+# are switched to 12 mA drive, so the NIR LED can also hang on its pin
+# directly with 150 Ohm in series while the transistor stage is not built.
+LED_PIN_ID = {"nir": 16, "blue": 17, "vis": 18}
+LED_SM_ID = {"nir": 0, "blue": 1, "vis": 2}
 
-# Kingbright 860 nm, rated 20 mA. Driven straight from the GPIO for now, which
-# the pad's strongest drive setting caps at 12 mA; 150 Ohm in series gives
-# about 10 mA. Full current needs the low-side transistor stage.
-LED_NIR_PEAK_NM = 860
+# Peak wavelength for the info record. The spec requires None for the
+# broadband vis LED. blue is None until its datasheet is at hand.
+LED_PEAK_NM = {"nir": 860, "blue": None, "vis": None}
 
-# State machine and its clock. One loop iteration of the gate program is one
-# state machine cycle, so 1 MHz makes every timing word count microseconds.
-# PIO0 is free on the Pico 2 W: the wireless driver claims from the highest
-# PIO block downwards and lands on PIO2.
-LED_PIO_SM_ID = 0
-LED_PIO_HZ = 1_000_000
+# State machine clock and PWM. A PWM period is pio_hz / pwm_hz cycles of the
+# gate program, so 10 MHz and 10 kHz give 1000 steps of duty. The PWM
+# frequency has to divide the clock, be a multiple of 1000 so milliseconds
+# convert to whole periods, and be one the LED drivers follow: PT4115 class
+# modules are specified to about 20 kHz.
+LED_PIO_HZ = 10_000_000
+LED_PWM_HZ = 10_000
 
-# Capture timing. settle is how long the LED is on before the sensor is told
-# to integrate; on is how much longer it stays on after that, and has to cover
-# the integration time (about 50 ms at the TCS3448 settings above) with margin.
+# Default capture timing, overridable per profile and per capture. settle is
+# how long the LED is on before the sensor is told to integrate, on how much
+# longer it stays on after that. on has to cover the sensor's exposure, which
+# at the TCS3448 settings above is 3 x 50 ms, with margin.
 LED_SETTLE_MS = 20
-LED_ON_MS = 100
+LED_ON_MS = 200
+
+# Thermal limits per LED, checked against the profile at load time. on bounds
+# a single pulse, settle included; duty bounds the mean over the sample
+# interval, which is what a bare star board without heatsink tolerates for
+# the 3 W LED.
+LED_MAX_ON_MS = {"nir": 2000, "blue": 2000, "vis": 1000}
+LED_MAX_MEAN_DUTY = {"nir": 1.0, "blue": 1.0, "vis": 0.2}
+
+# =====================================================================
+# Run profile
+# =====================================================================
+
+# Which captures a cycle takes, with what sensor settings and LED timing.
+# Lives next to secrets.json on the device; unlike those it is not secret, so
+# the repository's profile.json is the default that gets deployed. The
+# format is documented in run_profile.py.
+PROFILE_FILE = "profile.json"
 
 # =====================================================================
 # SD-Card

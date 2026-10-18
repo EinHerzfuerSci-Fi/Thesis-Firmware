@@ -1,0 +1,456 @@
+"""
+Run profile: which captures a cycle takes, with what sensor settings and LED timing.
+
+The start command of the data spec carries only duration and session, so the
+measurement parameters live on the device, in a JSON file next to the
+secrets. A profile looks like this:
+
+    {
+      "name": "standard",
+      "sample_interval_s": 5,
+      "pwm_hz": 10000,
+      "settle_ms": 20,
+      "on_ms": 200,
+      "captures": [
+        {"ill": "dark", "led": {"nir": 0, "blue": 0, "vis": 0},
+         "gain": 5, "atime": 29, "astep": 599},
+        {"ill": "nir", "led": {"nir": 1.0, "blue": 0, "vis": 0},
+         "gain": 5, "atime": 29, "astep": 599, "settle_ms": 50}
+      ]
+    }
+
+Every capture names its illumination, the duty cycle setpoint per LED, and
+the sensor's gain index and integration registers. settle_ms and on_ms are
+optional per capture and default to the profile's, which default to the
+config's. pwm_hz and sample_interval_s default to the config's as well.
+
+Loading validates the profile the way the spec and the hardware limits
+demand, and refuses it with a ProfileError rather than let a run start with
+a dark capture that is not dark, a LED pulse too short for the sensor's
+exposure, or a duty that cooks the 3 W LED. No hardware is touched here, so
+this module runs under CPython and the tests cover it.
+"""
+
+import json
+
+from config import (
+    LED_MAX_MEAN_DUTY,
+    LED_MAX_ON_MS,
+    LED_ON_MS,
+    LED_PWM_HZ,
+    LED_SETTLE_MS,
+    PROFILE_FILE,
+    SAMPLE_INTERVAL,
+    TCS3448_SMUX_CYCLES,
+    TCS3448_SMUX_MODE,
+)
+from datenspec_const import (
+    ILL_BLUE,
+    ILL_DARK,
+    ILL_NIR,
+    ILL_VIS,
+    LED_BLUE,
+    LED_NIR,
+    LED_VIS,
+)
+
+LED_IDS = (LED_NIR, LED_BLUE, LED_VIS)
+ILLUMINATIONS = (ILL_DARK, ILL_NIR, ILL_BLUE, ILL_VIS)
+
+# The LED a non-dark illumination has to light.
+_LED_OF_ILL = {ILL_NIR: LED_NIR, ILL_BLUE: LED_BLUE, ILL_VIS: LED_VIS}
+
+# One ADC step of the TCS3448; integration = (atime + 1) * (astep + 1) steps.
+_US_PER_STEP = 2.78
+
+# Register limits of the sensor.
+_GAIN_MAX = 12
+_ATIME_MAX = 255
+_ASTEP_MAX = 65534
+
+# How much longer than the exposure a LED stays on, so the integration never
+# runs into the falling edge whatever the I2C start cost.
+EXPOSURE_MARGIN_MS = 10
+
+
+class ProfileError(ValueError):
+    """A profile that must not run, with the reason as its message."""
+
+
+def integration_ms(atime: int, astep: int) -> float:
+    """
+    One integration cycle of the sensor at these register values.
+
+    :param atime: ATIME register value
+    :param astep: ASTEP register value
+    :return: Milliseconds
+    :rtype: float
+    """
+    return (atime + 1) * (astep + 1) * _US_PER_STEP / 1000
+
+
+def exposure_ms(atime: int, astep: int, smux_mode: int = TCS3448_SMUX_MODE) -> float:
+    """
+    Time from starting a measurement to its data being valid.
+
+    The sensor measures six channels per integration cycle, so the 18
+    channel mode runs three cycles per measurement.
+
+    :param atime: ATIME register value
+    :param astep: ASTEP register value
+    :param smux_mode: SMUX mode the sensor is configured to
+    :return: Milliseconds
+    :rtype: float
+    """
+    return integration_ms(atime, astep) * TCS3448_SMUX_CYCLES[smux_mode]
+
+
+class Capture:
+    """
+    One capture of a cycle: an illumination and the sensor settings under it.
+
+    :ivar ill: Illumination, one of ILLUMINATIONS
+    :type ill: str
+    :ivar led: Duty cycle setpoint per LED ID, all three present
+    :type led: dict
+    :ivar gain: Gain index 0 to 12
+    :type gain: int
+    :ivar atime: ATIME register value
+    :type atime: int
+    :ivar astep: ASTEP register value
+    :type astep: int
+    :ivar settle_ms: LED on time before the integration starts
+    :type settle_ms: int
+    :ivar on_ms: LED on time after the integration starts
+    :type on_ms: int
+    """
+
+    def __init__(
+        self,
+        ill: str,
+        led: dict,
+        gain: int,
+        atime: int,
+        astep: int,
+        settle_ms: int,
+        on_ms: int,
+    ) -> None:
+        """
+        Stores the values; validation is Profile's job.
+
+        :param ill: Illumination
+        :param led: Duty cycle setpoint per LED ID
+        :param gain: Gain index
+        :param atime: ATIME register value
+        :param astep: ASTEP register value
+        :param settle_ms: LED on time before the integration starts
+        :param on_ms: LED on time after the integration starts
+        :return: None
+        """
+        self.ill = ill
+        self.led = led
+        self.gain = gain
+        self.atime = atime
+        self.astep = astep
+        self.settle_ms = settle_ms
+        self.on_ms = on_ms
+
+    @property
+    def exposure_ms(self) -> float:
+        """
+        Time the sensor needs for this capture's measurement.
+
+        :return: Milliseconds
+        :rtype: float
+        """
+        return exposure_ms(self.atime, self.astep)
+
+    @property
+    def pulse_ms(self) -> int:
+        """
+        Time a lit LED is on for this capture.
+
+        :return: Milliseconds
+        :rtype: int
+        """
+        return self.settle_ms + self.on_ms
+
+    @property
+    def lit(self) -> list:
+        """
+        LED IDs with a duty above 0.
+
+        :return: LED IDs
+        :rtype: list
+        """
+        return [led_id for led_id in LED_IDS if self.led[led_id] > 0]
+
+
+class Profile:
+    """
+    A validated run profile.
+
+    :ivar name: Profile name, for the log
+    :type name: str
+    :ivar sample_interval_s: Seconds between cycles
+    :type sample_interval_s: int
+    :ivar pwm_hz: LED PWM frequency
+    :type pwm_hz: int
+    :ivar settle_ms: Default settle time of the captures
+    :type settle_ms: int
+    :ivar on_ms: Default on time of the captures
+    :type on_ms: int
+    :ivar captures: Captures in acquisition order
+    :type captures: list
+    """
+
+    def __init__(
+        self,
+        name: str,
+        sample_interval_s: int,
+        pwm_hz: int,
+        settle_ms: int,
+        on_ms: int,
+        captures: list,
+    ) -> None:
+        """
+        Stores the values; use from_dict() or load() to get a checked one.
+
+        :param name: Profile name
+        :param sample_interval_s: Seconds between cycles
+        :param pwm_hz: LED PWM frequency
+        :param settle_ms: Default settle time
+        :param on_ms: Default on time
+        :param captures: Capture objects in acquisition order
+        :return: None
+        """
+        self.name = name
+        self.sample_interval_s = sample_interval_s
+        self.pwm_hz = pwm_hz
+        self.settle_ms = settle_ms
+        self.on_ms = on_ms
+        self.captures = captures
+
+    # =================================================================
+    # Loading
+    # =================================================================
+
+    @classmethod
+    def load(cls, path: str = PROFILE_FILE) -> "Profile":
+        """
+        Reads and validates the profile file.
+
+        :param path: File to read
+        :return: The profile
+        :rtype: Profile
+        :raises ProfileError: If the file is missing, not JSON, or invalid
+        """
+        try:
+            with open(path) as f:
+                data = json.load(f)
+        except OSError as e:
+            raise ProfileError(f"{path}: cannot read ({e})")
+        except ValueError as e:
+            raise ProfileError(f"{path}: not valid JSON ({e})")
+        return cls.from_dict(data)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Profile":
+        """
+        Builds and validates a profile from its JSON structure.
+
+        :param data: Parsed JSON
+        :return: The profile
+        :rtype: Profile
+        :raises ProfileError: If anything is missing, mistyped or unsafe
+        """
+        if not isinstance(data, dict):
+            raise ProfileError("profile must be a JSON object")
+
+        name = data.get("name", "unnamed")
+        if not isinstance(name, str) or not name:
+            raise ProfileError("name must be a non-empty string")
+
+        interval = _int(data, "sample_interval_s", SAMPLE_INTERVAL, 1)
+        pwm_hz = _int(data, "pwm_hz", LED_PWM_HZ, 1000)
+        if pwm_hz % 1000:
+            raise ProfileError("pwm_hz must be a multiple of 1000")
+        settle_ms = _int(data, "settle_ms", LED_SETTLE_MS, 1)
+        on_ms = _int(data, "on_ms", LED_ON_MS, 1)
+
+        raw_captures = data.get("captures")
+        if not isinstance(raw_captures, list) or not raw_captures:
+            raise ProfileError("captures must be a non-empty list")
+
+        captures = [
+            _capture(raw, i, settle_ms, on_ms) for i, raw in enumerate(raw_captures)
+        ]
+        profile = cls(name, interval, pwm_hz, settle_ms, on_ms, captures)
+        profile._check()
+        return profile
+
+    def _check(self) -> None:
+        """
+        Enforces the rules across captures.
+
+        :return: None
+        :raises ProfileError: On the first rule broken
+        """
+        darks = [c for c in self.captures if c.ill == ILL_DARK]
+        if len(darks) != 1:
+            raise ProfileError("exactly one dark capture is required")
+
+        cycle_ms = 0
+        on_ms = {led_id: 0.0 for led_id in LED_IDS}
+        for i, c in enumerate(self.captures):
+            cycle_ms += c.pulse_ms
+            for led_id in c.lit:
+                if c.pulse_ms > LED_MAX_ON_MS[led_id]:
+                    raise ProfileError(
+                        f"capture {i}: {led_id} on for {c.pulse_ms} ms, "
+                        f"limit {LED_MAX_ON_MS[led_id]} ms"
+                    )
+                on_ms[led_id] += c.pulse_ms * c.led[led_id]
+
+        if cycle_ms > self.sample_interval_s * 1000:
+            raise ProfileError(
+                f"captures take {cycle_ms} ms, longer than the "
+                f"{self.sample_interval_s} s sample interval"
+            )
+
+        for led_id in LED_IDS:
+            mean = on_ms[led_id] / (self.sample_interval_s * 1000)
+            if mean > LED_MAX_MEAN_DUTY[led_id]:
+                raise ProfileError(
+                    f"{led_id}: mean duty {mean:.3f} over the interval, "
+                    f"limit {LED_MAX_MEAN_DUTY[led_id]}"
+                )
+
+    # =================================================================
+    # Reporting
+    # =================================================================
+
+    @property
+    def sequence(self) -> list:
+        """
+        Illuminations in capture order.
+
+        :return: Illumination per capture
+        :rtype: list
+        """
+        return [c.ill for c in self.captures]
+
+    def info(self) -> dict:
+        """
+        The capture field of the info record.
+
+        The record has one settle_ms and one on_ms; they are the profile's
+        defaults, a per-capture override is not representable there.
+
+        :return: Fragment for the info record
+        :rtype: dict
+        """
+        return {
+            "capture": {
+                "sequence": self.sequence,
+                "settle_ms": self.settle_ms,
+                "on_ms": self.on_ms,
+            }
+        }
+
+
+def _int(data: dict, key: str, default: int, minimum: int) -> int:
+    """
+    Reads an optional integer field.
+
+    :param data: JSON object
+    :param key: Field name
+    :param default: Value if the field is absent
+    :param minimum: Smallest value allowed
+    :return: The value
+    :rtype: int
+    :raises ProfileError: If the field is not an integer or too small
+    """
+    value = data.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ProfileError(f"{key} must be an integer")
+    if value < minimum:
+        raise ProfileError(f"{key} must be at least {minimum}")
+    return value
+
+
+def _capture(raw: dict, index: int, settle_ms: int, on_ms: int) -> Capture:
+    """
+    Builds and validates one capture.
+
+    :param raw: Its JSON object
+    :param index: Position in the list, for the error message
+    :param settle_ms: Profile default
+    :param on_ms: Profile default
+    :return: The capture
+    :rtype: Capture
+    :raises ProfileError: If anything is missing, mistyped or unsafe
+    """
+    where = f"capture {index}"
+    if not isinstance(raw, dict):
+        raise ProfileError(f"{where}: must be a JSON object")
+
+    ill = raw.get("ill")
+    if ill not in ILLUMINATIONS:
+        raise ProfileError(f"{where}: ill must be one of {ILLUMINATIONS}")
+
+    led_raw = raw.get("led")
+    if not isinstance(led_raw, dict) or set(led_raw) != set(LED_IDS):
+        raise ProfileError(f"{where}: led needs exactly the keys {LED_IDS}")
+    led = {}
+    for led_id in LED_IDS:
+        duty = led_raw[led_id]
+        if isinstance(duty, bool) or not isinstance(duty, (int, float)):
+            raise ProfileError(f"{where}: led.{led_id} must be a number")
+        if not 0 <= duty <= 1:
+            raise ProfileError(f"{where}: led.{led_id} must be within 0 and 1")
+        led[led_id] = float(duty)
+
+    if ill == ILL_DARK:
+        if any(led.values()):
+            raise ProfileError(f"{where}: a dark capture has every led at 0")
+    elif led[_LED_OF_ILL[ill]] <= 0:
+        raise ProfileError(f"{where}: ill {ill} needs led.{_LED_OF_ILL[ill]} above 0")
+
+    gain = _required_int(raw, "gain", where, 0, _GAIN_MAX)
+    atime = _required_int(raw, "atime", where, 0, _ATIME_MAX)
+    astep = _required_int(raw, "astep", where, 0, _ASTEP_MAX)
+    settle = _int(raw, "settle_ms", settle_ms, 1)
+    on = _int(raw, "on_ms", on_ms, 1)
+
+    capture = Capture(ill, led, gain, atime, astep, settle, on)
+    needed = capture.exposure_ms + EXPOSURE_MARGIN_MS
+    if on < needed:
+        raise ProfileError(
+            f"{where}: on_ms {on} is shorter than the exposure of "
+            f"{capture.exposure_ms:.1f} ms plus {EXPOSURE_MARGIN_MS} ms margin"
+        )
+    return capture
+
+
+def _required_int(data: dict, key: str, where: str, lo: int, hi: int) -> int:
+    """
+    Reads a mandatory integer field within a range.
+
+    :param data: JSON object
+    :param key: Field name
+    :param where: Prefix for the error message
+    :param lo: Smallest value allowed
+    :param hi: Largest value allowed
+    :return: The value
+    :rtype: int
+    :raises ProfileError: If the field is absent, not an integer or out of range
+    """
+    if key not in data:
+        raise ProfileError(f"{where}: {key} is required")
+    value = data[key]
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ProfileError(f"{where}: {key} must be an integer")
+    if not lo <= value <= hi:
+        raise ProfileError(f"{where}: {key} must be within {lo} and {hi}")
+    return value
