@@ -12,7 +12,6 @@ from datenspec.models import parse_record
 from run_profile import Profile
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_PROFILE = REPO_ROOT / "pico" / "profile.json"
 DATA_EXAMPLE = json.loads(
     (REPO_ROOT / "Thesis-Datenspec" / "examples" / "valid" / "data.jsonl")
     .read_text()
@@ -91,7 +90,7 @@ class FakeSensor:
 
 @pytest.fixture
 def profile():
-    return Profile.load(str(DEFAULT_PROFILE))
+    return Profile.load()
 
 
 def test_runs_every_capture_in_order(profile):

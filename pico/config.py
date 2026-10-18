@@ -328,16 +328,6 @@ LED_MAX_ON_MS = {"nir": 2000, "blue": 2000, "vis": 1000}
 LED_MAX_MEAN_DUTY = {"nir": 1.0, "blue": 1.0, "vis": 0.2}
 
 # =====================================================================
-# Run profile
-# =====================================================================
-
-# Which captures a cycle takes, with what sensor settings and LED timing.
-# Lives next to secrets.json on the device; unlike those it is not secret, so
-# the repository's profile.json is the default that gets deployed. The
-# format is documented in run_profile.py.
-PROFILE_FILE = "profile.json"
-
-# =====================================================================
 # Time (NTP)
 # =====================================================================
 

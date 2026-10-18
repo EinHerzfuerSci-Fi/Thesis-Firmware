@@ -1,13 +1,8 @@
-"""The run profile: the shipped default loads, and every rule refuses."""
+"""The run profile: the profiles in the image load, and every rule refuses."""
 
-import json
-from pathlib import Path
-
+import profiles
 import pytest
 from run_profile import Profile, ProfileError, exposure_ms, integration_ms
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_PROFILE = REPO_ROOT / "pico" / "profile.json"
 
 SENSOR = {"gain": 5, "atime": 29, "astep": 599}
 OFF = {"nir": 0.0, "blue": 0.0, "vis": 0.0}
@@ -39,14 +34,14 @@ class TestExposure:
 
 class TestDefaultProfile:
     def test_loads(self):
-        p = Profile.load(str(DEFAULT_PROFILE))
+        p = Profile.load()
         assert p.name == "standard"
         assert p.sequence == ["dark", "nir", "blue", "vis"]
         assert p.pwm_hz == 10_000
         assert p.sample_interval_s == 5
 
     def test_info_fragment(self):
-        p = Profile.load(str(DEFAULT_PROFILE))
+        p = Profile.load()
         assert p.info() == {
             "capture": {
                 "sequence": ["dark", "nir", "blue", "vis"],
@@ -56,26 +51,30 @@ class TestDefaultProfile:
         }
 
     def test_every_capture_covers_its_exposure(self):
-        p = Profile.load(str(DEFAULT_PROFILE))
+        p = Profile.load()
         for c in p.captures:
             assert c.on_ms >= c.exposure_ms + 10
 
 
+class TestImage:
+    def test_default_is_in_the_image(self):
+        assert profiles.DEFAULT in profiles.PROFILES
+
+    @pytest.mark.parametrize("name", sorted(profiles.PROFILES))
+    def test_every_profile_in_the_image_is_valid(self, name):
+        assert Profile.load(name).name == name
+
+    def test_names(self):
+        assert Profile.names() == sorted(profiles.PROFILES)
+
+    def test_unknown_name(self):
+        with pytest.raises(ProfileError, match="no profile 'none' in the image"):
+            Profile.load("none")
+
+
 class TestLoading:
-    def test_missing_file(self, tmp_path):
-        with pytest.raises(ProfileError, match="cannot read"):
-            Profile.load(str(tmp_path / "none.json"))
-
-    def test_broken_json(self, tmp_path):
-        path = tmp_path / "profile.json"
-        path.write_text("{")
-        with pytest.raises(ProfileError, match="not valid JSON"):
-            Profile.load(str(path))
-
-    def test_defaults_come_from_the_config(self, tmp_path):
-        path = tmp_path / "profile.json"
-        path.write_text(json.dumps(profile()))
-        p = Profile.load(str(path))
+    def test_defaults_come_from_the_config(self):
+        p = Profile.from_dict(profile())
         assert (p.settle_ms, p.on_ms, p.pwm_hz, p.sample_interval_s) == (
             20,
             200,
@@ -104,7 +103,6 @@ class TestRules:
         "data, message",
         [
             ({"captures": []}, "non-empty list"),
-            (profile(name=""), "name"),
             (profile(pwm_hz=2500), "multiple of 1000"),
             (profile(pwm_hz=True), "pwm_hz must be an integer"),
             (profile(sample_interval_s=0), "at least 1"),
@@ -185,6 +183,11 @@ class TestRules:
     def test_refused(self, data, message):
         with pytest.raises(ProfileError, match=message):
             Profile.from_dict(data)
+
+    @pytest.mark.parametrize("name", ["", "Standard", "high-gain", None])
+    def test_name_outside_the_spec_is_refused(self, name):
+        with pytest.raises(ProfileError, match="name must match"):
+            Profile.from_dict(profile(), name)
 
     def test_dimmed_vis_passes_the_mean_duty_limit(self):
         p = Profile.from_dict(

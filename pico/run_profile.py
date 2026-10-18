@@ -1,12 +1,11 @@
 """
 Run profile: which captures a cycle takes, with what sensor settings and LED timing.
 
-The start command of the data spec carries only duration and session, so the
-measurement parameters live on the device, in a JSON file next to the
-secrets. A profile looks like this:
+The run says when, the profile how: the start command of the data spec names
+a profile, and the profiles live in the image, in profiles.py, keyed by name.
+A profile looks like this:
 
     {
-      "name": "standard",
       "sample_interval_s": 5,
       "pwm_hz": 10000,
       "settle_ms": 20,
@@ -33,15 +32,13 @@ exposure, or a duty that cooks the 3 W LED. No hardware is touched here, so
 this module runs under CPython and the tests cover it.
 """
 
-import json
-
+import profiles
 from config import (
     LED_MAX_MEAN_DUTY,
     LED_MAX_ON_MS,
     LED_ON_MS,
     LED_PWM_HZ,
     LED_SETTLE_MS,
-    PROFILE_FILE,
     SAMPLE_INTERVAL,
     TCS3448_SMUX_CYCLES,
     TCS3448_SMUX_MODE,
@@ -69,6 +66,9 @@ _US_PER_STEP = 2.78
 _GAIN_MAX = 12
 _ATIME_MAX = 255
 _ASTEP_MAX = 65534
+
+# Characters a profile name may use, the data spec's ^[a-z0-9_]+$.
+_NAME_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_"
 
 # How much longer than the exposure a LED stays on, so the integration never
 # runs into the falling edge whatever the I2C start cost.
@@ -238,40 +238,51 @@ class Profile:
     # =================================================================
 
     @classmethod
-    def load(cls, path: str = PROFILE_FILE) -> "Profile":
+    def load(cls, name: str = None) -> "Profile":
         """
-        Reads and validates the profile file.
+        Validates one of the profiles in the image.
 
-        :param path: File to read
+        :param name: Profile name; None for the default
         :return: The profile
         :rtype: Profile
-        :raises ProfileError: If the file is missing, not JSON, or invalid
+        :raises ProfileError: If the image has no such profile, or it is invalid
         """
-        try:
-            with open(path) as f:
-                data = json.load(f)
-        except OSError as e:
-            raise ProfileError(f"{path}: cannot read ({e})")
-        except ValueError as e:
-            raise ProfileError(f"{path}: not valid JSON ({e})")
-        return cls.from_dict(data)
+        if name is None:
+            name = profiles.DEFAULT
+        if name not in profiles.PROFILES:
+            raise ProfileError(f"no profile '{name}' in the image")
+        return cls.from_dict(profiles.PROFILES[name], name)
+
+    @staticmethod
+    def names() -> list:
+        """
+        Profiles in the image, for the info record.
+
+        :return: Profile names, sorted
+        :rtype: list
+        """
+        return sorted(profiles.PROFILES)
 
     @classmethod
-    def from_dict(cls, data: dict) -> "Profile":
+    def from_dict(cls, data: dict, name: str = "unnamed") -> "Profile":
         """
-        Builds and validates a profile from its JSON structure.
+        Builds and validates a profile from its dict.
 
-        :param data: Parsed JSON
+        :param data: Profile settings
+        :param name: Profile name, ^[a-z0-9_]+$ as the data spec allows
         :return: The profile
         :rtype: Profile
         :raises ProfileError: If anything is missing, mistyped or unsafe
         """
         if not isinstance(data, dict):
-            raise ProfileError("profile must be a JSON object")
+            raise ProfileError("profile must be a dict")
 
-        name = data.get("name", "unnamed")
-        if not isinstance(name, str) or not name:
-            raise ProfileError("name must be a non-empty string")
+        if (
+            not isinstance(name, str)
+            or not name
+            or any(ch not in _NAME_CHARS for ch in name)
+        ):
+            raise ProfileError("name must match ^[a-z0-9_]+$")
 
         interval = _int(data, "sample_interval_s", SAMPLE_INTERVAL, 1)
         pwm_hz = _int(data, "pwm_hz", LED_PWM_HZ, 1000)

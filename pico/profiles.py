@@ -1,0 +1,53 @@
+"""
+Run profiles the firmware ships with, keyed by name.
+
+Each says which captures a cycle takes, with what sensor settings and LED
+timing. Frozen into the image like the rest of the code, so the profiles a run can
+measure with are covered by the image's hash and a run's cfg traces back to
+a firmware version. A new or changed profile is a new firmware build.
+
+PROFILES maps a name (^[a-z0-9_]+$, as cmd start names it) to the profile's
+settings; DEFAULT is the one a start without a profile uses. The format of a
+profile and the rules it has to pass are documented in run_profile.py.
+"""
+
+DEFAULT = "standard"
+
+PROFILES = {
+    "standard": {
+        "sample_interval_s": 5,
+        "pwm_hz": 10000,
+        "settle_ms": 20,
+        "on_ms": 200,
+        "captures": [
+            {
+                "ill": "dark",
+                "led": {"nir": 0.0, "blue": 0.0, "vis": 0.0},
+                "gain": 5,
+                "atime": 29,
+                "astep": 599,
+            },
+            {
+                "ill": "nir",
+                "led": {"nir": 1.0, "blue": 0.0, "vis": 0.0},
+                "gain": 5,
+                "atime": 29,
+                "astep": 599,
+            },
+            {
+                "ill": "blue",
+                "led": {"nir": 0.0, "blue": 1.0, "vis": 0.0},
+                "gain": 5,
+                "atime": 29,
+                "astep": 599,
+            },
+            {
+                "ill": "vis",
+                "led": {"nir": 0.0, "blue": 0.0, "vis": 1.0},
+                "gain": 2,
+                "atime": 29,
+                "astep": 599,
+            },
+        ],
+    },
+}

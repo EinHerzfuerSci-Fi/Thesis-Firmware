@@ -50,25 +50,34 @@ angeschnittenen Randperioden bleibt unter 0,2 %.
 `Leds.off()` ist der Notaus: `StateMachine.restart()` lässt die FIFO stehen und
 die State Machine würde das nächste Wort sofort abarbeiten, `init()` leert sie.
 
-## Profil `profile.json`
+## Profile `profiles.py`
 
-Der Start-Befehl der Datenspezifikation trägt nur Dauer und Session. Die
-Messparameter liegen deshalb als JSON neben `secrets.json` auf dem Gerät; das
-`profile.json` im Repository ist der Standard, der ausgerollt wird.
+Der Lauf sagt wann, das Profil wie: Der Start-Befehl der Datenspezifikation
+nennt ein Profil per Namen, `null` steht für das Standardprofil. Die Profile
+sind Teil des Images, in `profiles.py` eingefroren wie der übrige Code. Damit
+deckt der Hash des Images auch die Messparameter ab, und die `cfg` eines Runs
+lässt sich auf eine Firmware-Version zurückführen. Ein neues oder geändertes
+Profil ist ein neuer Firmware-Build.
 
-```json
-{
-  "name": "standard",
-  "sample_interval_s": 5,
-  "pwm_hz": 10000,
-  "settle_ms": 20,
-  "on_ms": 200,
-  "captures": [
-    {"ill": "dark", "led": {"nir": 0.0, "blue": 0.0, "vis": 0.0},
-     "gain": 5, "atime": 29, "astep": 599},
-    {"ill": "nir",  "led": {"nir": 1.0, "blue": 0.0, "vis": 0.0},
-     "gain": 5, "atime": 29, "astep": 599}
-  ]
+`PROFILES` bildet Namen (`^[a-z0-9_]+$`) auf Einstellungen ab, `DEFAULT` nennt
+das Standardprofil:
+
+```python
+DEFAULT = "standard"
+
+PROFILES = {
+    "standard": {
+        "sample_interval_s": 5,
+        "pwm_hz": 10000,
+        "settle_ms": 20,
+        "on_ms": 200,
+        "captures": [
+            {"ill": "dark", "led": {"nir": 0.0, "blue": 0.0, "vis": 0.0},
+             "gain": 5, "atime": 29, "astep": 599},
+            {"ill": "nir", "led": {"nir": 1.0, "blue": 0.0, "vis": 0.0},
+             "gain": 5, "atime": 29, "astep": 599},
+        ],
+    },
 }
 ```
 
@@ -80,6 +89,7 @@ wäre darin nicht sichtbar, deshalb lehnt der Loader sie ab.
 
 Beim Laden wird geprüft, sonst gibt es einen `ProfileError` und keinen Run:
 
+- der Name steht in `PROFILES` und passt auf `^[a-z0-9_]+$`,
 - genau ein `dark`-Capture, und dort alle LEDs auf 0; jede andere Beleuchtung
   mit ihrer LED über 0,
 - `on_ms` mindestens die Belichtung des Sensors plus 10 ms Marge. Die
