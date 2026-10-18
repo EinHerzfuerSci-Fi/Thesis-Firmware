@@ -6,7 +6,7 @@ authors = [
     {name = "Julius Tim Welscheit",email = "juliustim@proton.me"}
 ]
 readme = "README.md"
-license = "MIT"
+license = "GPL-3.0-or-later"
 license-files = [
     "LICENSE",
     "pico/lib/LICENSE-micropython-lib",
