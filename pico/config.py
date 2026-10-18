@@ -235,6 +235,34 @@ TCS3448_ALS_GAIN = 5
 TCS3448_SMUX_MODE = 3
 
 # =====================================================================
+# Illumination LEDs
+# =====================================================================
+
+# The LEDs are gated by a PIO state machine rather than from Python, so the
+# on and off edges land where the capture timing says, unmoved by the WLAN
+# driver or the garbage collector. Any GPIO works; once the three LEDs share
+# one state machine they have to be consecutive, so the block starts at 16.
+LED_NIR_PIN_ID = 16
+
+# Kingbright 860 nm, rated 20 mA. Driven straight from the GPIO for now, which
+# the pad's strongest drive setting caps at 12 mA; 150 Ohm in series gives
+# about 10 mA. Full current needs the low-side transistor stage.
+LED_NIR_PEAK_NM = 860
+
+# State machine and its clock. One loop iteration of the gate program is one
+# state machine cycle, so 1 MHz makes every timing word count microseconds.
+# PIO0 is free on the Pico 2 W: the wireless driver claims from the highest
+# PIO block downwards and lands on PIO2.
+LED_PIO_SM_ID = 0
+LED_PIO_HZ = 1_000_000
+
+# Capture timing. settle is how long the LED is on before the sensor is told
+# to integrate; on is how much longer it stays on after that, and has to cover
+# the integration time (about 50 ms at the TCS3448 settings above) with margin.
+LED_SETTLE_MS = 20
+LED_ON_MS = 100
+
+# =====================================================================
 # SD-Card
 # =====================================================================
 

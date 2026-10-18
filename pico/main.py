@@ -7,8 +7,10 @@ import machine
 
 import config
 #import wifi_helper
-from config import DHT22_PIN_ID
+from config import DHT22_PIN_ID, LED_SETTLE_MS
 from ds18b20_driver import DS18B20
+from led_driver import PROG as LED_PROG
+from led_driver import LedGate
 #from storage import Storage
 
 print("awake\n")
@@ -24,6 +26,11 @@ if temperature_bus.sensors:
     print(f"DS18B20 on the bus: {temperature_bus.sensors}")
 else:
     print("no DS18B20 found: check the data pin and the 4.7k pull-up")
+
+# NIR LED test. The gate pulses it with the capture timing every cycle, so
+# the record shows whether the settle IRQ comes back from the PIO.
+nir_led = LedGate()
+print(f"NIR LED gate on GP{nir_led.pin_id}, program {LED_PROG} at {nir_led.hz} Hz")
 
 
 def sample() -> dict:
@@ -45,6 +52,9 @@ def sample() -> dict:
 
     # Other sensors belong here, while the conversion runs.
 
+    nir_led.pulse()
+    nir_settled = nir_led.wait_settled(LED_SETTLE_MS + 50)
+
     try:
         security_sensor.measure()
         dht22_temperature = security_sensor.temperature()
@@ -60,6 +70,7 @@ def sample() -> dict:
         "lvl": "data",
         "ds18b20": temperature_bus.read(),
         "dht22": dht22_temperature,
+        "nir_led": {"pulses": nir_led.pulses, "settled": nir_settled},
     }
 
 for i in range (40):
