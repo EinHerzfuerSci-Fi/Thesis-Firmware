@@ -30,6 +30,32 @@ from config import (
     TCS3448_PIN_SDA,
     TCS3448_SMUX_MODE,
 )
+from datenspec_const import (
+    CH_F1,
+    CH_F2,
+    CH_F3,
+    CH_F4,
+    CH_F5,
+    CH_F6,
+    CH_F7,
+    CH_F8,
+    CH_FXL,
+    CH_FY,
+    CH_FZ,
+    CH_NIR,
+    CH_VIS,
+    CH_VIS_2,
+    CH_VIS_3,
+    F_ASTEP,
+    F_ATIME,
+    F_CCT,
+    F_CIE_X,
+    F_CIE_Y,
+    F_GAIN,
+    F_LUX,
+    F_RAW,
+    F_SAT,
+)
 from machine import I2C, Pin
 
 # Power the sensor and run the ALS engine. Flicker detection and the wait timer
@@ -37,6 +63,31 @@ from machine import I2C, Pin
 _OPERATE_MODE = (
     rtrobot_tcs3448.TCS3448.OPERAT_MODE_PON | rtrobot_tcs3448.TCS3448.OPERAT_MODE_ALS_EN
 )
+
+
+def _cct_from_chromaticity(cie_x: float, cie_y: float) -> float | None:
+    """
+    McCamy's approximation of the correlated colour temperature.
+
+    The vendored calculate_cct_lux() feeds this same formula with the
+    tristimulus values X and Y instead of the chromaticity coordinates x and
+    y, so the colour temperature it writes into the data object is wrong, and
+    a completely dark reading comes out at about 2000 K. The chromaticity it
+    derives is correct, so the formula is re-evaluated here from that.
+
+    :param cie_x: CIE 1931 chromaticity x
+    :param cie_y: CIE 1931 chromaticity y
+    :return: Colour temperature in kelvin, or None outside 1000 K to 20000 K
+    :rtype: float | None
+    """
+    denominator = cie_y - 0.1858
+    if abs(denominator) < 1e-9:
+        return None
+    n = (cie_x - 0.3320) / denominator
+    cct = -449.0 * n**3 + 3525.0 * n**2 - 6823.3 * n + 5520.33
+    if not 1000.0 <= cct <= 20000.0:
+        return None
+    return cct
 
 
 class _TCS3448Device(rtrobot_tcs3448.TCS3448):
@@ -137,7 +188,22 @@ class TCS3448:
 
         self._device = _TCS3448Device(i2c)
         self.present = False
+        self.probe()
 
+    def probe(self) -> bool:
+        """
+        Looks for the sensor and configures it from scratch.
+
+        Runs at construction, and is for the sampler to call again whenever
+        ``present`` is False: a sensor that was absent at boot, lost its bus in
+        between or hit a transient I2C error is picked up again here, the same
+        way DS18B20.scan() recovers its bus. The ID check fails on the first
+        transaction of an empty bus, so calling this every cycle while the
+        sensor is missing costs almost nothing.
+
+        :return: Whether the sensor answered and took its configuration
+        :rtype: bool
+        """
         try:
             self.present = self._device.init(
                 {
@@ -150,6 +216,7 @@ class TCS3448:
             )
         except OSError:
             self.present = False
+        return self.present
 
     @property
     def integration_time_ms(self) -> float:
@@ -165,49 +232,79 @@ class TCS3448:
         """
         Reads one complete measurement and derives the colour metrics.
 
-        Returns None while the sensor has no valid result yet, which is the
-        normal answer for the first call after power-up and for any call that
-        lands inside an integration cycle. Saturation is reported rather than
-        hidden: a saturated reading is numerically fine but physically
-        meaningless, and silently logging it would poison the series.
+        Returns the sensor's share of a Datenspec ``TcsCapture``: the raw
+        counts, the integration settings they were taken with, the saturation
+        flag and the derived colour metrics. ``ill``, ``led`` and ``dt`` are
+        not known here; the capture sequencer that drives the LEDs adds them.
 
-        :return: Colour metrics and raw channel counts, or None if not ready
+        Returns None while the sensor has no valid result yet, which is the
+        normal answer for the first call after power-up. The status word is
+        read before the data so the saturation flag belongs to the measurement
+        it is reported with; the sensor runs continuously, and a status read
+        after the data could already describe the next cycle.
+
+        Saturation is reported rather than hidden: a saturated reading is
+        numerically fine but physically meaningless, and silently logging it
+        would poison the series. The chromaticity of a completely dark reading
+        and a colour temperature outside the range the approximation covers
+        are reported as None, so neither is logged as a measurement.
+
+        :return: Sensor fields of one capture, or None if not ready
         :rtype: dict | None
         """
         if not self.present:
             return None
 
         try:
+            status = self._device.get_status()
+            if not status.als_measurement_valid:
+                return None
+
             data = self._device.read_all_channels()
             if data is None:
                 return None
 
             self._device.calculate_cct_lux(data)
-            status = self._device.get_status()
         except OSError:
             self.present = False
             return None
 
+        device = self._device
+        twelve_or_more = device.smux_mode in (
+            device.AUTO_SMUX_MODE_12_CHAN,
+            device.AUTO_SMUX_MODE_18_CHAN,
+        )
+        eighteen = device.smux_mode == device.AUTO_SMUX_MODE_18_CHAN
+        has_colour = (data.x + data.y + data.z) > 0
+        cct = _cct_from_chromaticity(data.cie_x, data.cie_y) if has_colour else None
+
         return {
-            "lux": round(data.lux, 2),
-            "cct": round(data.cct, 1),
-            "cie_x": round(data.cie_x, 4),
-            "cie_y": round(data.cie_y, 4),
-            "sat": bool(status.digital_saturation or status.analog_saturation),
-            "raw": {
-                "f1": data.f1,
-                "f2": data.f2,
-                "f3": data.f3,
-                "f4": data.f4,
-                "f5": data.f5,
-                "f6": data.f6,
-                "f7": data.f7,
-                "f8": data.f8,
-                "fz": data.fz,
-                "fy": data.fy,
-                "fxl": data.fxl,
-                "nir": data.nir,
-                "vis": data.vis_1,
+            F_GAIN: device.als_gain,
+            F_ATIME: device.adc_time,
+            F_ASTEP: device.adc_step,
+            F_SAT: bool(status.digital_saturation or status.analog_saturation),
+            F_LUX: round(data.lux, 2),
+            F_CCT: round(cct, 1) if cct is not None else None,
+            F_CIE_X: round(data.cie_x, 4) if has_colour else None,
+            F_CIE_Y: round(data.cie_y, 4) if has_colour else None,
+            F_RAW: {
+                CH_F1: data.f1,
+                CH_F2: data.f2,
+                CH_F3: data.f3,
+                CH_F4: data.f4,
+                CH_F5: data.f5,
+                CH_F6: data.f6,
+                CH_F7: data.f7,
+                CH_F8: data.f8,
+                CH_FZ: data.fz,
+                CH_FY: data.fy,
+                CH_FXL: data.fxl,
+                CH_NIR: data.nir,
+                CH_VIS: data.vis_1,
+                # VIS from the second and third SMUX cycle: only measured in
+                # the 12 and 18 channel modes, null otherwise per the spec.
+                CH_VIS_2: data.vis_2 if twelve_or_more else None,
+                CH_VIS_3: data.vis_3 if eighteen else None,
             },
         }
 
@@ -255,8 +352,13 @@ def self_test() -> None:
             print("not ready")
         else:
             print(
-                "lux {lux:8.2f}   cct {cct:7.1f} K   x {cie_x:.4f} y {cie_y:.4f}"
-                "   saturated {sat}".format(**reading)
+                "lux {:8.2f}   cct {} K   x {} y {}   saturated {}".format(
+                    reading[F_LUX],
+                    reading[F_CCT],
+                    reading[F_CIE_X],
+                    reading[F_CIE_Y],
+                    reading[F_SAT],
+                )
             )
         time.sleep(1)
 
