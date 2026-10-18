@@ -5,7 +5,17 @@ from pathlib import Path
 import pytest
 import storage as storage_module
 from datenspec.models import parse_record
-from fake_sd import EIO, ENODEV, ENOSPC, FailingFile, FakeFlash, FakeSdDriver
+from fake_sd import (
+    EACCES,
+    EBUSY,
+    EIO,
+    EMFILE,
+    ENODEV,
+    ENOSPC,
+    FailingFile,
+    FakeFlash,
+    FakeSdDriver,
+)
 from storage import CONNECTED, DEGRADED, DISCONNECTED, Storage
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -1149,14 +1159,14 @@ def test_read_lines_from_the_middle_of_a_line_skips_its_tail(store, card):
 def test_read_lines_stops_before_an_unfinished_last_line(store, card):
     store.mount()
     line = store.write_record(data(0), flush=True)
-    store._file().write('{"k":"data","se')  # being written
+    store._file().write(b'{"k":"data","se')  # being written
     store._file().flush()
 
     got, pos = store.read_lines((0, 0), 10)
     assert got == [line]
     assert pos == (0, len(line) + 1)
 
-    store._file().write('q":1}\n')
+    store._file().write(b'q":1}\n')
     store._file().flush()
     assert store.read_lines(pos, 10)[0] == ['{"k":"data","seq":1}']
 
@@ -1187,21 +1197,98 @@ def test_read_lines_needs_the_card(store):
     assert store.read_lines((0, 0), 5) == ([], (0, 0))
 
 
-def test_read_lines_failure_degrades(store, card, sink, monkeypatch):
-    store.mount()
-    line = store.write_record(data(0), flush=True)
+def fail_second_handle(monkeypatch, errno_code, after_lines=0):
+    """
+    Makes read_lines' handle on the card log fail as given.
+
+    Only "rb" opens of log files are affected, which read_lines alone does
+    once the card is mounted. With after_lines the open works and readline
+    fails after that many lines.
+    """
     real_open = open
 
-    def failing_open(path, mode="r", *args, **kwargs):
-        if mode == "rb":
-            raise OSError(EIO, os.strerror(EIO))
+    class Failing:
+        def __init__(self, inner):
+            self._inner, self._left = inner, after_lines
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._inner.close()
+            return False
+
+        def seek(self, offset):
+            return self._inner.seek(offset)
+
+        def readline(self):
+            if self._left == 0:
+                raise OSError(errno_code, os.strerror(errno_code))
+            self._left -= 1
+            return self._inner.readline()
+
+    def second_handle(path, mode="r", *args, **kwargs):
+        if mode == "rb" and path.endswith(".jsonl") and "/log/" in path:
+            if after_lines == 0:
+                raise OSError(errno_code, os.strerror(errno_code))
+            return Failing(real_open(path, mode, *args, **kwargs))
         return real_open(path, mode, *args, **kwargs)
 
-    monkeypatch.setattr(storage_module, "open", failing_open, raising=False)
+    monkeypatch.setattr(storage_module, "open", second_handle, raising=False)
+
+
+@pytest.mark.parametrize("code", [ENODEV, EBUSY])
+def test_read_lines_degrades_when_the_card_is_gone(
+    store, card, sink, monkeypatch, code
+):
+    store.mount()
+    line = store.write_record(data(0), flush=True)
+    fail_second_handle(monkeypatch, code)
     assert store.read_lines((0, 0), 5) == ([], (0, 0))
     assert store.state_name == "DEGRADED"
-    assert sink.calls == [("storage", "read_lines", EIO, "DEGRADED")]
+    assert sink.calls == [("storage", "read_lines", code, "DEGRADED")]
     assert log_lines(card) == [line]
+
+
+@pytest.mark.parametrize("code", [EIO, EACCES, EMFILE])
+def test_a_refused_second_handle_is_not_now(store, card, sink, monkeypatch, code):
+    store.mount()
+    store.write_record(data(0), flush=True)
+    fail_second_handle(monkeypatch, code)
+    assert store.read_lines((0, 0), 5) == ([], (0, 0))
+    assert store.state_name == "CONNECTED"
+    assert sink.calls == [("storage", "read_lines_skipped", code, "CONNECTED")]
+    # The card keeps working for writes; the receiver's err record is one too.
+    store.write_record(data(1), flush=True)
+    kinds = [kind_of(line) for line in log_lines(card)]
+    assert kinds == ["data", "err", "data"]
+
+
+def test_not_now_is_reported_once(store, card, sink, monkeypatch):
+    store.mount()
+    store.write_record(data(0), flush=True)
+    fail_second_handle(monkeypatch, EIO)
+    for _ in range(3):
+        store.read_lines((0, 0), 5)
+    assert sink.reasons == ["read_lines_skipped"]
+
+
+def test_a_read_failure_mid_file_returns_what_was_read(store, card, sink, monkeypatch):
+    store.mount()
+    lines = [store.write_record(data(i), flush=True) for i in range(4)]
+    fail_second_handle(monkeypatch, EIO, after_lines=2)
+    got, pos = store.read_lines((0, 0), 10)
+    assert got == lines[:2]
+    assert pos == (0, sum(len(x) + 1 for x in lines[:2]))
+    assert store.state_name == "CONNECTED"
+
+    # Once the handle works again, reading continues without gap or repeat.
+    # The receiver's err record about the failure was appended meanwhile.
+    monkeypatch.undo()
+    monkeypatch.setattr(storage_module, "LOG_DIR", str(Path(card.root) / "log"))
+    got2, _ = store.read_lines(pos, 10)
+    assert got + [x for x in got2 if kind_of(x) == "data"] == lines
+    assert [kind_of(x) for x in got2].count("err") == 1
 
 
 # ---------------------------------------------------------------------
@@ -1435,3 +1522,81 @@ def test_storage_imports_without_typing(monkeypatch):
     fresh = importlib.import_module("storage")
     assert fresh.TYPE_CHECKING is False
     assert "TextIO" not in vars(fresh)
+
+
+# ---------------------------------------------------------------------
+# Binary log, one encoding per line
+# ---------------------------------------------------------------------
+
+
+class RecordingFile:
+    """Wraps the log file and records the type of everything written."""
+
+    def __init__(self, inner):
+        self._inner = inner
+        self.types: list = []
+
+    def write(self, chunk):
+        self.types.append(type(chunk))
+        return self._inner.write(chunk)
+
+    def flush(self):
+        return self._inner.flush()
+
+    def close(self):
+        return self._inner.close()
+
+
+def test_the_log_is_written_as_bytes(store, card):
+    store.mount()
+    assert "b" in store._file().mode
+    store._log_file = RecordingFile(store._log_file)
+    store.write_record(data(0), flush=True)
+    assert store._log_file.types and set(store._log_file.types) == {bytes}
+
+
+def test_non_ascii_survives_card_and_flash_byte_for_byte(card, flash, monkeypatch):
+    # MicroPython's json.dumps writes non-ASCII as UTF-8; CPython's escapes it
+    # by default, which would make this line pure ASCII on the host.
+    monkeypatch.setattr(
+        storage_module,
+        "_dumps",
+        lambda record: json.dumps(record, separators=(",", ":"), ensure_ascii=False),
+    )
+    store = flash_store(card)
+    line = store.write_record({"k": "log", "msg": "Wärme 21 °C"})  # into flash
+    assert len(line.encode()) > len(line)  # really multi-byte
+    assert store.flash_buffer_bytes == len(line.encode()) + 1
+    store.mount()  # the flash drain copies the bytes straight through
+    raw = (Path(card.root) / "log" / "00000.jsonl").read_bytes()
+    assert raw == line.encode() + b"\n"
+    assert store.position == (0, len(raw))
+
+
+# ---------------------------------------------------------------------
+# err.code is always an integer
+# ---------------------------------------------------------------------
+
+
+def test_a_driver_message_becomes_code_minus_one(store, card, sink, monkeypatch):
+    """The vendored sdcard driver raises OSError("no SD card")."""
+
+    def no_card(mount_point):
+        raise OSError("no SD card")
+
+    monkeypatch.setattr(card, "mount", no_card)
+    store.mount()
+    assert sink.calls == [("storage", "mounting", -1, "DEGRADED")]
+    [err] = err_records(store._buffer + flash_lines_or_empty(store))
+    parse_record(json.dumps(err), forbid_extra=True)
+
+
+def flash_lines_or_empty(store: Storage) -> list[str]:
+    lines: list[str] = []
+    for path in storage_module.LOG_FLASH_BUFFER_PATHS:
+        try:
+            with open(path) as f:
+                lines.extend(f.read().splitlines())
+        except FileNotFoundError:
+            pass
+    return lines

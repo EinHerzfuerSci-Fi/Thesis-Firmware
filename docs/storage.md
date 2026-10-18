@@ -214,9 +214,15 @@ Wichtige Eigenschaften dieses Wegs:
   `{"a":1,"b":2}` wie die Beispiele der Datenspec, sonst die Standardform mit
   Leerzeichen.
 - **Der Record wird nicht verändert.** Storage liest das dict nur.
-- **Ein Schreibaufruf pro Zeile.** Zeile und Zeilenumbruch gehen in einem
-  `write()`. Ein Stromausfall hinterlässt so höchstens eine angefangene Zeile,
-  nie eine vollständige Zeile ohne Umbruch.
+- **Binär, einmal kodiert.** Die Logdatei ist binär geöffnet (`"ab"`). Jede
+  Zeile wird genau einmal nach UTF-8 kodiert; die gezählten Bytes sind die
+  geschriebenen, und `position` gibt sie als Byte-Offset heraus. Das zählt,
+  weil MicroPythons `json.dumps` Nicht-ASCII-Zeichen (etwa in einer SSID)
+  nicht maskiert, Zeichen und Bytes also auseinanderfallen können.
+- **Zeile und Umbruch in zwei Aufrufen** in denselben FatFs-Sektorpuffer,
+  statt einer zusätzlichen Kopie mit angehängtem `\n`. Ein Stromausfall
+  dazwischen hinterlässt höchstens eine vollständige Zeile ohne Umbruch; die
+  Reparatur beim nächsten Mount schließt sie wie jede unvollständige Zeile.
 - **`flush=True` für Records, deren Verlust die Auswertung beschädigt**: `run`
   (Start und Ende), `info` und `err`. Ohne `run`-Ende markiert die Pipeline den
   Run als abgebrochen. Ist Storage nicht `CONNECTED`, wird auch ein solcher
@@ -237,7 +243,10 @@ on_error(module, reason, code, state)
 ```
 
 mit `module = "storage"`, einem lesbaren `reason`, einem ganzzahligen `code`
-(meist eine errno) und dem Zustand als Datenspec-String. Der Empfänger baut
+(meist eine errno) und dem Zustand als Datenspec-String. Hat eine Ausnahme
+keine errno, ist `code` gleich -1: Der vendorte `sdcard`-Treiber wirft etwa
+`OSError("no SD card")` mit einem Text als einzigem Argument, und `err.code`
+muss nach der Datenspec eine Ganzzahl sein. Der Empfänger baut
 daraus den vollständigen `err`-Record mit Header und gibt ihn über
 `write_record(record, flush=True)` zurück an Storage und an den Uplink.
 
@@ -275,7 +284,8 @@ und **nicht** auf der Karte.
 | `rotate` | errno | Flush, Schließen oder Öffnen bei der Rotation scheitert |
 | `drain` | errno | Nachschreiben des Puffers scheitert |
 | `statvfs` | errno | Kartengröße nicht abfragbar (in `capacity()`) |
-| `read_lines` | errno | Lesen des Kartenlogs in `read_lines()` scheitert |
+| `read_lines` | errno | `read_lines()` stellt fest, dass die Karte fehlt (`EBUSY`, `ENODEV`) |
+| `read_lines_skipped` | errno | Der zweite Handle in `read_lines()` kann gerade nicht lesen (jede andere errno, auch `EIO`); die Karte bleibt `CONNECTED` |
 | `unmount_flush` | errno | Flush beim Aushängen scheitert |
 | `unmount_close` | errno | Schließen beim Aushängen scheitert |
 | `serialise` | 22 (`EINVAL`) | Record nicht serialisierbar, er wurde verworfen |
@@ -289,7 +299,7 @@ und **nicht** auf der Karte.
 | `repaired unfinished flash line` | 0 | Beim ersten Lesen des Flash: eine Hälfte endete mitten in einer Zeile und wurde abgeschlossen |
 
 Die Meldungen von `mounting` bis `read_lines` gehen mit einem Wechsel nach
-`DEGRADED` einher. Nach `unmount_flush` und `unmount_close` ist der Zustand
+`DEGRADED` einher, `read_lines_skipped` nicht. Nach `unmount_flush` und `unmount_close` ist der Zustand
 `DISCONNECTED`, denn das Aushängen läuft trotz Fehler bis zum Ende. Die übrigen
 ändern den Zustand nicht: Ein Flash-Fehler betrifft nie die Karte.
 
@@ -306,8 +316,8 @@ Während die Karte da ist, wird der Flash nicht beschrieben.
 Der Puffer besteht aus zwei Dateien, `/buf_a.jsonl` und `/buf_b.jsonl`
 (`LOG_FLASH_BUFFER_PATHS`), mit je `LOG_FLASH_BUFFER_BYTES / 2` Bytes.
 
-- Zeilen werden an die **aktuelle** Hälfte angehängt, eine Zeile pro
-  `write()`, und die Datei wird danach geschlossen. Das schließt den Eintrag
+- Zeilen werden binär an die **aktuelle** Hälfte angehängt, und die Datei
+  wird danach geschlossen. Das schließt den Eintrag
   in LittleFS ab; ein Reset verliert höchstens die Zeile, die gerade
   geschrieben wird.
 - Würde die nächste Zeile die aktuelle Hälfte füllen, wird **zuerst** die
@@ -555,8 +565,26 @@ lines, next_pos = storage.read_lines(pos, max_lines=20)
   nächste Aufruf bekommt die Zeile vollständig. Endet eine **ältere** Datei so,
   wurde sie nie wieder geöffnet und repariert; das Bruchstück wird übersprungen.
 - Gelesen wird über einen zweiten Datei-Handle, also nur, was geflusht ist.
-- Ohne Karte kommt `([], pos)` zurück. Scheitert das Lesen, wechselt Storage
-  wie bei `capacity()` nach `DEGRADED` und meldet `read_lines`.
+- Ohne Karte kommt `([], pos)` zurück.
+- **Fehler beim Lesen** werden nach ihrer errno unterschieden, auf Grundlage
+  der Tabelle, mit der MicroPythons FAT-Treiber FatFs-Ergebnisse übersetzt:
+
+  | errno | FatFs-Ursache | Folge |
+  |---|---|---|
+  | `EBUSY` | `FR_NOT_READY` | Karte fehlt: `DEGRADED`, Meldung `read_lines` |
+  | `ENODEV` | kein Laufwerk, kein Dateisystem | Karte fehlt: `DEGRADED`, Meldung `read_lines` |
+  | jede andere, auch `EIO` | u. a. `FR_DISK_ERR`, `FR_LOCKED`, `EACCES`, `EMFILE` | „Gerade nicht“: Storage bleibt `CONNECTED` |
+
+  „Gerade nicht“ heißt: Die bis dahin gelesenen Zeilen kommen zurück, mit der
+  Position nach der letzten von ihnen. Der nächste Aufruf setzt dort fort,
+  ohne Lücke und ohne Wiederholung. Gemeldet wird einmal pro Serie als
+  `read_lines_skipped`.
+
+  `EIO` gehört nicht zu „Karte fehlt“, weil FatFs einen Plattenfehler und
+  einen verweigerten Handle (`FR_LOCKED`) beide auf `EIO` abbildet. Eine
+  wirklich ausfallende Karte bleibt trotzdem nicht unbemerkt: Der Schreibweg
+  schreibt jeden Zyklus und wechselt beim nächsten scheiternden Schreiben oder
+  Flushen nach `DEGRADED`. `read_lines` ist also nie der einzige Zeuge.
 
 ## Statuswerte für tele und info
 
@@ -687,9 +715,9 @@ Folgendes lässt sich nur auf dem Gerät prüfen und ist noch offen:
   lassen, Reset, Karte stecken, prüfen, dass alles in Reihenfolge auf der
   Karte steht; Strom während eines Anhängens trennen; Dauer eines
   `open`/`write`/`close` auf LittleFS bei 64-kB-Dateien messen.
-- **`read_lines` neben der offenen Logdatei:** ob FatFs in MicroPython das
-  gleichzeitige Öffnen derselben Datei zum Lesen erlaubt (`FF_FS_LOCK`) und
-  der zweite Handle den geflushten Stand sieht.
+- **`read_lines` neben der offenen Logdatei:** In MicroPythons FatFs ist
+  `FF_FS_LOCK = 0`, das gleichzeitige Öffnen ist also erlaubt; zu prüfen
+  bleibt, dass der zweite Handle auf dem Gerät den geflushten Stand sieht.
 - **Gleitkommagenauigkeit:** Der rp2-Port rechnet vermutlich mit
   Single-Precision. Dann verliert `up` nach etwa 4,6 Stunden die
   Millisekundenauflösung. Das betrifft den Record-Builder, nicht Storage.

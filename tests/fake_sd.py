@@ -177,3 +177,6 @@ class FlashFile:
 EIO = errno.EIO
 ENODEV = errno.ENODEV
 ENOSPC = errno.ENOSPC
+EACCES = errno.EACCES
+EBUSY = errno.EBUSY
+EMFILE = errno.EMFILE

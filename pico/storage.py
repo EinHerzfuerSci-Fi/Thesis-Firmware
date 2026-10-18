@@ -37,7 +37,7 @@ from micropython import const
 # true, so the import only ever happens for the type checker.
 TYPE_CHECKING = False
 if TYPE_CHECKING:
-    from typing import TextIO
+    from typing import BinaryIO
 
 # MicroPython-only; CPython's typeshed, which mypy reads for time, lacks them.
 _ticks_ms = time.ticks_ms  # type: ignore[attr-defined]
@@ -45,9 +45,17 @@ _ticks_diff = time.ticks_diff  # type: ignore[attr-defined]
 
 _ENOENT: int = const(2)
 _EBADF: int = const(9)
+_EBUSY: int = const(16)
+_ENODEV: int = const(19)
 _EEXIST: int = const(17)
 _ENOMEM: int = const(12)
 _EINVAL: int = const(22)
+
+# errnos that mean the card itself is not there, as MicroPython's FAT driver
+# maps them: FR_NOT_READY is EBUSY; no drive and no filesystem are ENODEV.
+# EIO is not among them: FatFs maps a disk error and a refused handle
+# (FR_LOCKED) to it alike.
+_CARD_GONE = (_EBUSY, _ENODEV)
 
 # err.module for everything this file reports.
 MODULE: str = "storage"
@@ -111,6 +119,18 @@ def print_error(module: str, reason: str, code: int, state: str | None) -> None:
     """
     print("err {} {} {} {}".format(module, reason, code, state))
 
+
+def _code(e) -> int:
+    """
+    err.code for an OSError: its errno, or -1 if it has none.
+
+    The vendored sdcard driver raises OSError("no SD card") and similar, with
+    a message as its only argument; err.code has to be an integer.
+    """
+    if e.args and isinstance(e.args[0], int):
+        return e.args[0]
+    return -1
+
 # =====================================================================
 # Storage Class
 # =====================================================================
@@ -173,7 +193,7 @@ class Storage:
 
         self._state: int = DISCONNECTED
         self._card = None
-        self._log_file: TextIO | None = None
+        self._log_file: BinaryIO | None = None
         """The open log file while CONNECTED, else None; read it via _file()."""
         self._log_path: str | None = None
         """Path of the open log file while CONNECTED, else None."""
@@ -393,7 +413,7 @@ class Storage:
 
         return False
 
-    def _file(self) -> TextIO:
+    def _file(self) -> BinaryIO:
         """
         The open log file, for every write, flush and close.
 
@@ -402,7 +422,7 @@ class Storage:
         None would escape all of them.
 
         :return: The open log file
-        :rtype: TextIO
+        :rtype: BinaryIO
         :raises OSError: EBADF if no log file is open
         """
         if self._log_file is None:
@@ -437,16 +457,32 @@ class Storage:
         if self._log_path is None:
             raise OSError(_EBADF, "no log path to rotate from")
         self._log_path = self._path_after(self._log_path)
-        self._log_file = open(self._log_path, "a")
+        self._log_file = open(self._log_path, "ab")
         self._log_bytes = 0
         return True
 
     def _write_line(self, line: str) -> None:
-        # One write call per record: a power cut then leaves at most one
-        # partial line, never a complete line without its newline.
-        self._file().write(line + "\n")
-        # Bytes, not characters: position hands this out as a file offset.
-        self._log_bytes += len(line.encode()) + 1
+        """Encodes one line, once, and appends it to the log file."""
+        self._write_bytes(line.encode())
+
+    def _write_bytes(self, data: bytes) -> None:
+        """
+        Appends one encoded line and its newline to the log file.
+
+        The log is opened in binary, so the bytes counted are the bytes
+        written, which position hands out as a file offset. Line and newline
+        go in two calls into the same FatFs sector buffer rather than one
+        concatenated copy; a power cut between them leaves a complete line
+        without its newline, which the tail repair at the next mount closes
+        like any other unfinished line.
+
+        :param data: One serialised record, UTF-8, without newline
+        :return: None
+        """
+        f = self._file()
+        f.write(data)
+        f.write(b"\n")
+        self._log_bytes += len(data) + 1
 
     # Flash buffer
 
@@ -486,8 +522,8 @@ class Storage:
 
         repaired = last != b"\n"
         if repaired:
-            with open(path, "a") as tail:
-                tail.write("\n")
+            with open(path, "ab") as tail:
+                tail.write(b"\n")
             size += 1
             lines += 1
         self._flash_bytes[index] = size
@@ -550,7 +586,7 @@ class Storage:
                 if self._flash_scan(index):
                     repaired = True
         except OSError as e:
-            self._flash_fail("flash_load", e.args[0] if e.args else 0)
+            self._flash_fail("flash_load", _code(e))
             return False
         self._flash_current = self._flash_pick_current()
         self._flash_loaded = True
@@ -599,7 +635,8 @@ class Storage:
 
         current: int = self._flash_current
         other: int = 1 - current
-        size: int = len(line.encode()) + 1
+        data: bytes = line.encode()
+        size: int = len(data) + 1
         fills: bool = self._flash_bytes[current] + size >= self._flash_cap // 2
         pe = "flash_write"
         try:
@@ -610,10 +647,11 @@ class Storage:
                 self._dropped += dropped
                 self._dropped_since_drain += dropped
                 pe = "flash_write"
-            with open(LOG_FLASH_BUFFER_PATHS[current], "a") as f:
-                f.write(line + "\n")
+            with open(LOG_FLASH_BUFFER_PATHS[current], "ab") as f:
+                f.write(data)
+                f.write(b"\n")
         except OSError as e:
-            self._flash_fail(pe, e.args[0] if e.args else 0)
+            self._flash_fail(pe, _code(e))
             return False
 
         self._flash_bytes[current] += size
@@ -637,20 +675,21 @@ class Storage:
         :raises OSError: From writing or rotating the card log
         """
         try:
-            f = open(LOG_FLASH_BUFFER_PATHS[index], "r")
+            f = open(LOG_FLASH_BUFFER_PATHS[index], "rb")
         except OSError as e:
-            return e.args[0] if e.args else 0
+            return _code(e)
         try:
             while True:
                 try:
                     raw = f.readline()
                 except OSError as e:
-                    return e.args[0] if e.args else 0
+                    return _code(e)
                 if not raw:
                     return None
-                line = raw.rstrip("\n")
+                # Bytes straight through: no decode, no second encode.
+                line = raw.rstrip(b"\n")
                 if line:
-                    self._write_line(line)
+                    self._write_bytes(line)
                     self._rotate_if_needed()
         finally:
             try:
@@ -667,7 +706,7 @@ class Storage:
                 # Left in flash, the lines are replayed again by the next
                 # drain; duplicates are resolved by the pipeline.
                 self._flash_loaded = False
-                self._report_error("flash_clear", e.args[0] if e.args else 0)
+                self._report_error("flash_clear", _code(e))
                 return
         self._flash_current = 0
 
@@ -747,7 +786,7 @@ class Storage:
                 self._rotate_if_needed()
             self._flush()
         except OSError as e:
-            self._degrade("drain", e.args[0] if e.args else 0)
+            self._degrade("drain", _code(e))
             return False
 
         self._buffer = []
@@ -784,7 +823,7 @@ class Storage:
                 pe = "rotate"
                 self._rotate_if_needed()
             except OSError as e:
-                self._degrade(pe, e.args[0] if e.args else 0)
+                self._degrade(pe, _code(e))
 
         # not an else statement to catch possible degradation above
         if self._state != CONNECTED:
@@ -929,8 +968,14 @@ class Storage:
         line in the newest file is being written or not yet flushed; reading
         stops before it, so the next call picks it up whole.
 
-        Reads only flushed bytes, through a second handle. A card that fails
-        to answer degrades, as in capacity().
+        Reads only flushed bytes, through a second handle. Only a card that
+        is gone (EBUSY, ENODEV) degrades, as in capacity(). Any other failure
+        of the second handle, EIO included, means "not now": the lines read
+        so far come back with the position after the last of them, so the
+        next call continues without a gap or a repeat, and the failure is
+        reported once as read_lines_skipped. EIO stays out of the card-gone
+        set because FatFs maps a refused handle to it as well; a card that is
+        really failing still degrades on the next append or flush.
 
         :param pos: (file_no, offset), from position or a previous call
         :param max_lines: Upper bound on the lines returned
@@ -981,7 +1026,14 @@ class Storage:
                     break
                 file_no, offset = later, 0
         except OSError as e:
-            self._degrade("read_lines", e.args[0] if e.args else 0)
+            code = _code(e)
+            if code in _CARD_GONE:
+                self._degrade("read_lines", code)
+            else:
+                # Not now: the second handle could not read this time. The
+                # append path writes every cycle and still degrades on a card
+                # that is really failing, so this is never its only witness.
+                self._report_error("read_lines_skipped", code)
         return lines, (file_no, offset)
 
     # Card capacity, for info.sd
@@ -1007,7 +1059,7 @@ class Storage:
         try:
             stat = os.statvfs(self._mount_point)
         except OSError as e:
-            self._degrade("statvfs", e.args[0] if e.args else 0)
+            self._degrade("statvfs", _code(e))
             return None
 
         # f_frsize is the fragment size the block counts are in; on FAT it
@@ -1054,7 +1106,7 @@ class Storage:
         try:
             self._card = self._driver.mount(self._mount_point)
         except OSError as e:
-            self._degrade("mounting", e.args[0] if e.args else 0)
+            self._degrade("mounting", _code(e))
             return False
         pe = "path_assigning"
         try:
@@ -1063,14 +1115,14 @@ class Storage:
             pe = "read_tail"
             self._log_bytes, unfinished = self._tail(self._log_path)
             pe = "open_file"
-            self._log_file = open(self._log_path, "a")
+            self._log_file = open(self._log_path, "ab")
             if unfinished:
                 # Ends the broken line so the next record starts clean. The
                 # broken line stays: it is evidence, and readers skip it.
                 pe = "repair_tail"
                 self._write_line("")
         except OSError as e:
-            self._degrade(pe, e.args[0] if e.args else 0)
+            self._degrade(pe, _code(e))
             return False
 
         self._state = CONNECTED
@@ -1107,12 +1159,12 @@ class Storage:
             try:
                 self._log_file.flush()
             except OSError as e:
-                failures.append(("unmount_flush", e.args[0] if e.args else 0))
+                failures.append(("unmount_flush", _code(e)))
 
             try:
                 self._log_file.close()
             except OSError as e:
-                failures.append(("unmount_close", e.args[0] if e.args else 0))
+                failures.append(("unmount_close", _code(e)))
 
         clean_close: bool = self._driver.unmount(self._mount_point) and not failures
 
