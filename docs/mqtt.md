@@ -5,7 +5,7 @@ Zeilen, die `Storage.write_record` zurückgibt, auf die Topics der Datenspec und
 nimmt Kommandos vom Laptop entgegen. Es baut keine Records und entscheidet
 nichts über Runs.
 
-Stand: Datenspec v0.3.0 (Schema v2). Dieses Dokument beschreibt Phase A, den
+Stand: Datenspec v0.4.0 (Schema v2). Dieses Dokument beschreibt Phase A, den
 Kern der MQTT-Schicht. Die geplanten Phasen B (Flash-Puffer in Storage) und C
 (Nachsenden verpasster Records) stehen am [Ende](#geplant-phasen-b-und-c).
 

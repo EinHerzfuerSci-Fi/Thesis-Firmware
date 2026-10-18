@@ -7,7 +7,7 @@ der Flash versagt, im RAM) und schreibt sie in der ursprünglichen Reihenfolge
 nach, sobald die Karte wieder eingehängt ist. Der Flash-Puffer übersteht auch
 einen Neustart.
 
-Stand: Datenspec v0.3.0 (Schema v2), Firmware-Branch `main` mit Flash-Puffer
+Stand: Datenspec v0.4.0 (Schema v2), Firmware-Branch `main` mit Flash-Puffer
 (Phase B des At-least-once-Uplinks).
 
 ## Inhalt
@@ -402,7 +402,7 @@ bleibt meist bestehen; der Preis ist, dass für den Rest des Ausfalls nur die
 
 ### tele.buf bleibt beim RAM
 
-Die Datenspec v0.3.0 beschreibt `tele.buf` als RAM-Puffer, und die Spec wird
+Die Datenspec v0.4.0 beschreibt `tele.buf` als RAM-Puffer, und die Spec wird
 für den Flash-Puffer nicht geändert. `tele_buf()` meldet deshalb weiter nur den
 RAM: Solange der Flash funktioniert, steht dort `fill = 0`, auch wenn die Karte
 fehlt. Wie viel im Flash wartet, zeigt `flash_buffer_bytes`, nur für Konsole
