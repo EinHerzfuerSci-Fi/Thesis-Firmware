@@ -41,6 +41,30 @@ class _Peripheral:
         return lambda *args, **kwargs: None
 
 
+class _Memory:
+    """machine.mem32: a register file that reads back what was written."""
+
+    def __init__(self):
+        self.words = {}
+
+    def __getitem__(self, addr):
+        return self.words.get(addr, 0)
+
+    def __setitem__(self, addr, value):
+        self.words[addr] = value
+
+
+class _Pio(_Peripheral):
+    """rp2.PIO: the constants the asm_pio decorator arguments name."""
+
+    IN_LOW = 0
+    IN_HIGH = 1
+    OUT_LOW = 2
+    OUT_HIGH = 3
+    SHIFT_LEFT = 0
+    SHIFT_RIGHT = 1
+
+
 def _install_stubs() -> None:
     _module("micropython", const=lambda x: x)
     _module(
@@ -49,9 +73,23 @@ def _install_stubs() -> None:
         I2C=_Peripheral,
         SPI=_Peripheral,
         Pin=_Peripheral,
+        mem32=_Memory(),
         unique_id=lambda: b"\xe6\x61\x41\x04\x03\x2b\x5a\x2c",
     )
-    _module("rp2")
+    # The decorator must leave the program body uncalled: its names (pull,
+    # out, jmp, ...) only exist inside the real assembler.
+    _module(
+        "rp2",
+        asm_pio=lambda **kwargs: lambda program: program,
+        PIO=_Pio,
+        StateMachine=_Peripheral,
+    )
+    # The vendored TCS3448 library is deployed from the wheel, not tracked;
+    # drivers.tcs3448 reads two of its class constants at import time.
+    _module(
+        "rtrobot_tcs3448",
+        TCS3448=type("TCS3448", (), {"OPERAT_MODE_PON": 1, "OPERAT_MODE_ALS_EN": 2}),
+    )
     _module("ubinascii", hexlify=binascii.hexlify)
     _module(
         "vfs",
@@ -102,6 +140,9 @@ def _install_ticks() -> None:
     time.ticks_ms = clock.ticks_ms
     time.ticks_diff = FakeTicks.ticks_diff
     time.ticks_add = FakeTicks.ticks_add
+    # sleep_ms advances the fake clock instead of waiting, so a wait loop
+    # in the firmware runs to its deadline in no time.
+    time.sleep_ms = clock.advance
 
 
 @pytest.fixture(autouse=True)

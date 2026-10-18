@@ -15,12 +15,14 @@ include("$(PORT_DIR)/boards/RPI_PICO2_W/manifest.py")
 
 # Firmware. Not main.py: MicroPython runs that from the filesystem.
 module("app.py", base_path="pico")
+module("capture.py", base_path="pico")
 module("clock.py", base_path="pico")
 module("config.py", base_path="pico")
 module("counters.py", base_path="pico")
 module("datenspec_const.py", base_path="pico")
 module("errors.py", base_path="pico")
 module("records.py", base_path="pico")
+module("run_profile.py", base_path="pico")
 module("storage.py", base_path="pico")
 module("version.py", base_path="pico")  # written by tools/prepare.py
 package("drivers", base_path="pico")

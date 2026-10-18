@@ -45,6 +45,12 @@ mypy_path = "typings"  # or wherever the stubs land
 module = ["machine", "utime", "mip", "ulab.*", "micropython", "sdcard", "vfs", "umqtt.*"]
 ignore_missing_imports = true
 
+[[tool.mypy.overrides]]
+# PIO assembler names inside the @rp2.asm_pio body; see the ruff per-file
+# ignore for the same file.
+module = ["led_driver"]
+disable_error_code = ["name-defined"]
+
 [tool.ruff]
 target-version = "py314"  # host code: tests and tools
 
@@ -88,6 +94,10 @@ ignore = [
     "UP",     # avoid suggesting CPython-only modern syntax
     "S101",   # assert is fine on embedded
 ]
+# PIO assembler: the names inside an @rp2.asm_pio body (pull, out, jmp, ...)
+# are injected by the decorator at compile time, so to pyflakes they are
+# undefined. mypy gets the matching exemption in its overrides above.
+"pico/led_driver.py" = ["F821"]
 "tests/**" = [
     "S101",   # assert is expected in tests
     "D",      # no docstrings needed in tests

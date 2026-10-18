@@ -1,0 +1,147 @@
+"""
+One measurement cycle of the spectral sensor under the profile's illuminations.
+
+For every capture of the profile: light the LEDs, wait for the PIO's settle
+IRQ, start the sensor, wait out its exposure, read, and wait for the LEDs
+to switch off before the next one. The result is the tcs3448 list of a data
+record. Any failure along the way cuts the LEDs and gives None, which the
+record carries as the sensor not responding; a half cycle would pass as a
+measurement in the analysis.
+"""
+
+import time
+
+from datenspec_const import (
+    F_ASTEP,
+    F_ATIME,
+    F_CCT,
+    F_CIE_X,
+    F_CIE_Y,
+    F_DT,
+    F_GAIN,
+    F_ILL,
+    F_LED,
+    F_LUX,
+    F_RAW,
+    F_SAT,
+)
+from drivers.leds import Leds
+from run_profile import Profile
+from drivers.tcs3448 import TCS3448
+
+# MicroPython-only; CPython's typeshed, which mypy reads for time, lacks them.
+_ticks_ms = time.ticks_ms  # type: ignore[attr-defined]
+_ticks_add = time.ticks_add  # type: ignore[attr-defined]
+_ticks_diff = time.ticks_diff  # type: ignore[attr-defined]
+_sleep_ms = time.sleep_ms  # type: ignore[attr-defined]
+
+# Longest wait for the settle IRQ beyond the settle time, and for the sensor
+# beyond its exposure. Both are generous: on a working device neither is hit.
+SETTLE_TIMEOUT_MS = 50
+READ_TIMEOUT_MS = 100
+
+
+class Cycle:
+    """
+    Runs the profile's captures against one sensor and one set of LEDs.
+
+    :ivar leds: The LED driver
+    :type leds: Leds
+    :ivar sensor: The spectral sensor
+    :type sensor: TCS3448
+    :ivar profile: The run profile
+    :type profile: Profile
+    """
+
+    def __init__(self, leds: Leds, sensor: TCS3448, profile: Profile) -> None:
+        """
+        Binds the parts; nothing is touched until run().
+
+        :param leds: The LED driver
+        :param sensor: The spectral sensor
+        :param profile: The run profile
+        :return: None
+        """
+        self.leds = leds
+        self.sensor = sensor
+        self.profile = profile
+
+    def run(self) -> list | None:
+        """
+        Takes every capture of the profile once.
+
+        :return: Captures in order, or None if the sensor or a LED failed
+        :rtype: list | None
+        """
+        if not self.sensor.present:
+            return None
+
+        start = _ticks_ms()
+        captures = []
+        for capture in self.profile.captures:
+            self.leds.wait_done()
+            setpoints = self.leds.illuminate(
+                capture.led, capture.settle_ms, capture.on_ms
+            )
+            if not self.leds.wait_settled(SETTLE_TIMEOUT_MS):
+                self._abort(f"{capture.ill}: no settle IRQ from the LED gate")
+                return None
+
+            dt = _ticks_diff(_ticks_ms(), start)
+            if not self.sensor.start(capture.gain, capture.atime, capture.astep):
+                self._abort(f"{capture.ill}: sensor did not start")
+                return None
+
+            reading = self._read(capture.exposure_ms)
+            if reading is None:
+                self._abort(f"{capture.ill}: sensor gave no reading")
+                return None
+
+            captures.append(
+                {
+                    F_ILL: capture.ill,
+                    F_LED: setpoints,
+                    F_DT: dt,
+                    F_GAIN: capture.gain,
+                    F_ATIME: capture.atime,
+                    F_ASTEP: capture.astep,
+                    F_RAW: reading["raw"],
+                    F_SAT: reading["sat"],
+                    F_LUX: reading["lux"],
+                    F_CCT: reading["cct"],
+                    F_CIE_X: reading["cie_x"],
+                    F_CIE_Y: reading["cie_y"],
+                }
+            )
+
+        self.leds.wait_done()
+        return captures
+
+    def _read(self, exposure_ms: float) -> dict | None:
+        """
+        Waits out the exposure, then polls the sensor for its result.
+
+        :param exposure_ms: The capture's exposure
+        :return: The reading, or None on timeout or bus failure
+        :rtype: dict | None
+        """
+        started = _ticks_ms()
+        deadline = _ticks_add(started, int(exposure_ms) + READ_TIMEOUT_MS)
+        _sleep_ms(int(exposure_ms))
+        while True:
+            reading = self.sensor.measure()
+            if reading is not None:
+                return reading
+            if not self.sensor.present or _ticks_diff(_ticks_ms(), deadline) > 0:
+                return None
+            _sleep_ms(2)
+
+    def _abort(self, reason: str) -> None:
+        """
+        Cuts the LEDs and says why the cycle ended.
+
+        :param reason: What failed
+        :return: None
+        """
+        self.leds.off()
+        print("capture:", reason)
