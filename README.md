@@ -26,3 +26,15 @@ shadow `config.py`. On the device the filesystem comes before `.frozen` on
 host anything started from the repository root would import the directory.
 
 Building and flashing, for development and production: [docs/deploy.md](docs/deploy.md).
+
+## License
+
+Copyright (C) 2026 Julius Tim Welscheit
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. See [LICENSE](LICENSE).
+
+Vendored third-party code keeps its own license, listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

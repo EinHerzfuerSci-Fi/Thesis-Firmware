@@ -22,7 +22,7 @@ import math
 # does not exist on MicroPython, where importing it would fail before any class
 # in this file is reachable. The import is guarded so the register logic below
 # stays usable; the /dev/i2c transport in __init__ and the two _rtrobot_i2c_*
-# methods are overridden by tcs3448_driver._TCS3448Device, which never touches
+# methods are overridden by drivers.tcs3448._TCS3448Device, which never touches
 # fcntl. This guard is the only change to the file as shipped by RTrobot.
 try:
     import fcntl

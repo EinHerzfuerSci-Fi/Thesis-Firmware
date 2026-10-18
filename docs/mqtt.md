@@ -457,7 +457,7 @@ dann angepasst.
   `MQTT_BROKER_PROBE_TIMEOUT` (0,3 s) in `config.py`. Auf dem Gerät noch nicht
   geprüft: dass der Hotspot den Laptop im Bereich .2 bis .14 vergibt und 0,3 s
   für einen Connect im lokalen Netz reichen.
-- **`pico/lib` und Lizenz:** `.gitignore` nimmt `pico/lib` jetzt von der Regel
-  `lib/` aus. `rtrobot_tcs3448.py` (GPL) und `LICENSE-rtrobot-tcs3448` sind
-  trotzdem noch nicht versioniert, obwohl `pyproject.toml` auf die Lizenzdatei
-  verweist: Ob GPL-Code in diesem MIT-Repo liegen soll, ist noch zu entscheiden.
+- **Lizenz von `rtrobot_tcs3448.py`:** Das Wheel nennt GPL-3.0-or-later, der
+  Dateikopf eigene Bedingungen mit einem Verbot kommerzieller Nutzung, das die
+  GPL nicht zulässt. Bis RTrobot das klärt, gelten beide; Einordnung in
+  [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).

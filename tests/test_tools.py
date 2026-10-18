@@ -179,6 +179,33 @@ def test_append_log_writes_header_once(tmp_path):
 
 
 # ---------------------------------------------------------------------
+# build_fw.py
+# ---------------------------------------------------------------------
+
+
+def test_notices_cover_every_component():
+    record = {
+        "version": "1.0.0+abc",
+        "board": "B",
+        "commit": "c0ffee",
+        "micropython": "v1",
+    }
+    text = build_fw.notices(record)
+    assert "Firmware 1.0.0+abc for B, built from commit c0ffee" in text
+    assert "GNU GENERAL PUBLIC LICENSE\n                       Version 3" in text
+    assert "Copyright (c) 2012 - 2025 RTrobot Inc." in text
+    assert "micropython-lib contributors" in text
+    assert "# Third-party notices" in text
+
+
+def test_notices_skip_missing_files(tmp_path):
+    record = {"version": "v", "board": "b", "commit": "c", "micropython": "m"}
+    text = build_fw.notices(record, files=(REPO_ROOT / "LICENSE", tmp_path / "gone"))
+    assert "gone" not in text
+    assert text.count("=" * 78) == 2
+
+
+# ---------------------------------------------------------------------
 # manifest.py
 # ---------------------------------------------------------------------
 

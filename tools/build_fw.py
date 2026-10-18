@@ -2,8 +2,9 @@
 Builds the production firmware: MicroPython with the firmware frozen in.
 
 The result is one UF2 per commit in build/, named after the firmware
-version, next to a JSON file with its SHA256 and what it was built from.
-tools/flash.py refuses an image whose hash does not match that file.
+version, next to a JSON file with its SHA256 and what it was built from and a
+NOTICES.txt with every license notice the image has to be passed on with.
+tools/flash.py refuses an image whose hash does not match the JSON file.
 
 Reproducible means: a clean working tree (the version would end in .dirty
 otherwise, and an untracked file under pico/ would be frozen without being
@@ -37,6 +38,17 @@ PORT_DIR = MICROPYTHON / "ports" / "rp2"
 BOARD = "RPI_PICO2_W"
 MANIFEST = REPO_ROOT / "manifest.py"
 OUT_DIR = REPO_ROOT / "build"
+
+# Shipped with every image: frozen bytecode keeps no file headers, so the
+# notices the licenses require have to travel next to it. Missing files
+# (the MicroPython licence before the submodule is added) are skipped.
+NOTICE_FILES = (
+    REPO_ROOT / "THIRD_PARTY_NOTICES.md",
+    REPO_ROOT / "LICENSE",
+    REPO_ROOT / "pico" / "lib" / "LICENSE-micropython-lib",
+    REPO_ROOT / "pico" / "lib" / "LICENSE-rtrobot-tcs3448",
+    MICROPYTHON / "LICENSE",
+)
 
 
 def _git(*args: str, cwd: Path = REPO_ROOT) -> str:
@@ -122,6 +134,27 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def notices(record: dict, files=NOTICE_FILES) -> str:
+    """
+    Collects the license notices that go with an image into one text.
+
+    :param record: The image's build record, for version and commit
+    :param files: Notice and license files to include, in order
+    :return: Text for the image's NOTICES file
+    :rtype: str
+    """
+    parts = [
+        f"Firmware {record['version']} for {record['board']}, built from commit"
+        f" {record['commit']} with MicroPython {record['micropython']}.\n"
+        "The corresponding source is this project's repository at that commit.\n"
+    ]
+    for path in files:
+        if path.exists():
+            name = path.relative_to(REPO_ROOT)
+            parts.append(f"{'=' * 78}\n{name}\n{'=' * 78}\n\n{path.read_text()}")
+    return "\n".join(parts)
+
+
 def build(jobs: int) -> Path:
     """
     Runs mpy-cross and the rp2 port build with the frozen manifest.
@@ -182,6 +215,7 @@ def main(argv: list) -> int:
     target.with_name(target.name + ".json").write_text(
         json.dumps(record, indent=2) + "\n"
     )
+    target.with_suffix(".NOTICES.txt").write_text(notices(record))
     print(f"{target.relative_to(REPO_ROOT)}  {record['sha256']}")
     return 0
 
