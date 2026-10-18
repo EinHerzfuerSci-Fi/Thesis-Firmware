@@ -45,6 +45,8 @@ from config import (
 )
 from datenspec_const import (
     F_CAPTURE,
+    F_DEFAULT,
+    F_NAMES,
     F_ON_MS,
     F_SAMPLE_INTERVAL_MS,
     F_SEQUENCE,
@@ -243,7 +245,7 @@ class Profile:
     # =================================================================
 
     @classmethod
-    def load(cls, name: str = None) -> "Profile":
+    def load(cls, name: str | None = None) -> "Profile":
         """
         Validates one of the profiles in the image.
 
@@ -386,6 +388,19 @@ class Profile:
                 F_ON_MS: self.on_ms,
             },
         }
+
+
+def profiles_info() -> dict:
+    """
+    The profiles group of the info record: what a start command can name.
+
+    The settings themselves are not repeated there; a run's cfg carries the
+    ones it measures with.
+
+    :return: InfoProfiles of the data spec
+    :rtype: dict
+    """
+    return {F_NAMES: Profile.names(), F_DEFAULT: profiles.DEFAULT}
 
 
 def _int(data: dict, key: str, default: int, minimum: int) -> int:

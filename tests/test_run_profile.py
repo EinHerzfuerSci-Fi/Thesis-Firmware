@@ -1,8 +1,23 @@
 """The run profile: the profiles in the image load, and every rule refuses."""
 
+import json
+from pathlib import Path
+
 import profiles
 import pytest
-from run_profile import Profile, ProfileError, exposure_ms, integration_ms
+from datenspec.models import parse_record
+from records import RecordBuilder
+from run_profile import (
+    Profile,
+    ProfileError,
+    exposure_ms,
+    integration_ms,
+    profiles_info,
+)
+
+EXAMPLES = (
+    Path(__file__).resolve().parent.parent / "Thesis-Datenspec" / "examples" / "valid"
+)
 
 SENSOR = {"gain": 5, "atime": 29, "astep": 599}
 OFF = {"nir": 0.0, "blue": 0.0, "vis": 0.0}
@@ -201,3 +216,29 @@ class TestRules:
             )
         )
         assert p.captures[1].led == {"nir": 0.0, "blue": 0.0, "vis": 0.5}
+
+
+class TestInfoProfiles:
+    def test_group(self, monkeypatch):
+        monkeypatch.setitem(profiles.PROFILES, "fast", profile())
+        assert profiles_info() == {"names": ["fast", "standard"], "default": "standard"}
+
+    def test_info_record_with_it_passes_the_spec(self):
+        """
+        The firmware builds no full info record yet; its profiles group goes
+        into the spec's example in place of the example's own.
+        """
+        line = (EXAMPLES / "info.jsonl").read_text().splitlines()[0]
+        example = json.loads(line)
+        body = {
+            k: v
+            for k, v in example.items()
+            if k not in ("v", "k", "dev", "fw", "boot", "run", "seq", "up", "ts")
+        }
+        body["profiles"] = profiles_info()
+        assert "sample_interval_ms" not in body["sys"]
+        assert "capture" not in body
+        builder = RecordBuilder(
+            "e6614104032b5a2c", "1.0.0+f33c1c4", 3, now_ms=lambda: 0
+        )
+        parse_record(json.dumps(builder.build("info", body)), forbid_extra=True)
