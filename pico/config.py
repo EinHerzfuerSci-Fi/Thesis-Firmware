@@ -244,6 +244,11 @@ SAMPLE_INTERVAL = _device("SAMPLE_INTERVAL", 5)  # Seconds
 # the device. None runs until a stop command ends it.
 RUN_DUR_DEFAULT = None  # Seconds
 
+# cmd IDs whose ack is kept, so a cmd the broker delivers again (QoS 1) is
+# answered with the same ack instead of running twice. The laptop sends one
+# cmd at a time, so a redelivery never lags far behind.
+RUN_CMD_IDS_KEPT = 8
+
 # =====================================================================
 # Sensors GPIO
 # =====================================================================
