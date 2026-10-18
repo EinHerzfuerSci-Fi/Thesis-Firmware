@@ -218,3 +218,4 @@ __marimo__/
 .streamlit/secrets.toml
 pico/secrets.json
 pico/lib/aht20_f_driver.py
+pico/devices.py

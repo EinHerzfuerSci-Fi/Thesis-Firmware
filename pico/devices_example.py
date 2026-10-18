@@ -1,0 +1,13 @@
+"""
+Per-device overrides for config.py: copy to devices.py on the device.
+
+Only literal assignments are allowed, and only for names config.py reads
+through _device(). Anything else is rejected by tools/check_devices.py, so
+this file can change what the firmware is set to but never what it does.
+Omitted names keep the default from config.py.
+"""
+
+BATTERY_POWERED = False
+SAMPLE_INTERVAL = 5
+DHT22_PIN_ID = 21
+SD_SPI_BAUDRATE_HZ = 1_000_000

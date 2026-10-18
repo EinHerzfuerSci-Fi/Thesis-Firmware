@@ -2,9 +2,12 @@
 Device Configuration file for Raspberry Pi Pico 2 W.
 
 Do not include any secrets here. As this file will be version controlled.
+Values that differ between devices are not edited here either: they are
+overridden from devices.py, see the section below.
 """
 
 import json
+import sys
 
 import rp2  # type: ignore[import-untyped]
 import ubinascii  # type: ignore[import-not-found]
@@ -39,11 +42,39 @@ def load_secrets(file: str = SECRETS_FILE) -> dict:
 _secrets = load_secrets()
 
 # =====================================================================
+# Device overrides: loaded from devices.py at runtime
+# =====================================================================
+
+# This file is frozen into the firmware image and covered by its hash;
+# devices.py stays on the filesystem and is not. To keep the hash meaningful,
+# devices.py holds literal assignments only (see devices_example.py), which
+# tools/check_devices.py enforces before it goes onto a device. Only values
+# read through _device() below can be overridden; every other name in it is
+# ignored. Without the file every default applies.
+
+try:
+    import devices as _devices  # type: ignore[import-not-found]
+except ImportError:
+    _devices = None
+
+
+def _device(name: str, default):
+    """
+    Returns the value devices.py sets for a name, or the default.
+
+    :param name: Name of the constant, as assigned in devices.py
+    :param default: Value used when devices.py is absent or omits the name
+    :return: The value that applies on this device
+    """
+    return getattr(_devices, name, default)
+
+
+# =====================================================================
 # Powermanagment
 # =====================================================================
 
 # Set Configuration for battery deployment
-BATTERY_POWERED = False
+BATTERY_POWERED = _device("BATTERY_POWERED", False)
 
 
 # =====================================================================
@@ -73,7 +104,7 @@ WIFI_CONNECT_RETRY_DELAY = 10
 WIFI_INTERFACE_RESET_DELAY = 1
 
 # Country code for Wi-Fi to later configure it to follow local regulation.
-WIFI_COUNTRY = "DE"  # Germany
+WIFI_COUNTRY = _device("WIFI_COUNTRY", "DE")  # Germany
 
 # Sets the Wi-Fi Power managment
 WIFI_POWER_MANAGEMENT = "PM_POWERSAVE" if BATTERY_POWERED else "PM_NONE"
@@ -108,7 +139,7 @@ DEVICE_NAME = _secrets.get("device_name") or _get_default_device_name()
 # Master switch for the MQTT uplink. When False the device never connects to a
 # broker and never publishes, so the SD card is the only copy of the data and
 # the offline flush policy below applies at all times.
-MQTT_ENABLED = True
+MQTT_ENABLED = _device("MQTT_ENABLED", True)
 
 # Fallback if Wi-Fi entry ommits it.
 MQTT_BROKER_DEFAULT = _secrets.get("mqtt_broker") or "192.168.0.118"
@@ -116,7 +147,7 @@ MQTT_BROKER_DEFAULT = _secrets.get("mqtt_broker") or "192.168.0.118"
 # Broker discovery for a network entry whose broker is null, meant for the
 # iPhone hotspot: the laptop's address there depends on DHCP join order. With
 # discovery off such an entry falls back to MQTT_BROKER_DEFAULT.
-MQTT_BROKER_DISCOVERY = True
+MQTT_BROKER_DISCOVERY = _device("MQTT_BROKER_DISCOVERY", True)
 
 # Hosts probed from .2 upwards. The hotspot hands out a /28, which leaves .2
 # to .14 for clients, so 13 covers it.
@@ -190,15 +221,15 @@ MQTT_PING_MARGIN = 0.5
 # =====================================================================
 # Sets the levels for alerts
 
-ALERT_HUMIDITY_HIGH = 0.30  # %, with 1.0 being 100 %
-ALERT_TEMPERATURE_HIGH = 42.0  # °C
-ALERT_TEMPERATURE_LOW = 2.0  # °C
+ALERT_HUMIDITY_HIGH = _device("ALERT_HUMIDITY_HIGH", 0.30)  # %, with 1.0 being 100 %
+ALERT_TEMPERATURE_HIGH = _device("ALERT_TEMPERATURE_HIGH", 42.0)  # °C
+ALERT_TEMPERATURE_LOW = _device("ALERT_TEMPERATURE_LOW", 2.0)  # °C
 
 # =====================================================================
 # Sensors General
 # =====================================================================
 
-SAMPLE_INTERVAL = 5  # Seconds
+SAMPLE_INTERVAL = _device("SAMPLE_INTERVAL", 5)  # Seconds
 
 # =====================================================================
 # Sensors GPIO
@@ -206,13 +237,13 @@ SAMPLE_INTERVAL = 5  # Seconds
 
 # DHT22
 
-DHT22_PIN_ID = 21
+DHT22_PIN_ID = _device("DHT22_PIN_ID", 21)
 
 # DS18B20
 
 # 1-Wire data line. Needs an external 4.7 kOhm pull-up to 3V3; the internal
 # pull-up of the RP2350 is far too weak for the bus.
-DS18B20_PIN_ID = 0
+DS18B20_PIN_ID = _device("DS18B20_PIN_ID", 0)
 
 # Conversion resolution in bits. Fewer bits mean a shorter conversion and a
 # coarser step: 9 bit is 0.5 °C, 12 bit is 0.0625 °C. The sensor keeps this in
@@ -231,9 +262,9 @@ DS18B20_POWER_ON_VALUE = 85.0
 # Spectral sensor on I2C. The module carries its own bus pull-ups, so only the
 # four lines GND, VCC, SCL, SDA are wired. I2C0 puts SDA on GP4 and SCL on GP5;
 # the pair is fixed by the hardware, an arbitrary pin cannot be used.
-TCS3448_I2C_ID = 0
-TCS3448_PIN_SDA = 4
-TCS3448_PIN_SCL = 5
+TCS3448_I2C_ID = _device("TCS3448_I2C_ID", 0)
+TCS3448_PIN_SDA = _device("TCS3448_PIN_SDA", 4)
+TCS3448_PIN_SCL = _device("TCS3448_PIN_SCL", 5)
 TCS3448_I2C_FREQ_HZ = 100_000
 TCS3448_I2C_ADDRESS = 0x59
 
@@ -257,14 +288,14 @@ TCS3448_SMUX_MODE = 3
 
 # SD-Card is accessed via SPI Interface
 # Keep the position of the SPI interface pins in mind!
-SD_SPI_ID = 1
-SD_PIN_SCK = 10
-SD_PIN_MOSI = 11
-SD_PIN_MISO = 12
-SD_PIN_CS = 13
-SD_SPI_BAUDRATE_HZ = (
-    1_000_000  # start low; can raise once wiring is verified (up to ~20-25 MHz)
-)
+SD_SPI_ID = _device("SD_SPI_ID", 1)
+SD_PIN_SCK = _device("SD_PIN_SCK", 10)
+SD_PIN_MOSI = _device("SD_PIN_MOSI", 11)
+SD_PIN_MISO = _device("SD_PIN_MISO", 12)
+SD_PIN_CS = _device("SD_PIN_CS", 13)
+# Start low; raise once the wiring is verified (up to ~20-25 MHz). Per device,
+# because what a given set of wires carries cleanly varies.
+SD_SPI_BAUDRATE_HZ = _device("SD_SPI_BAUDRATE_HZ", 1_000_000)
 SD_MOUNT_POINT = "/sd"
 
 # =====================================================================
@@ -346,3 +377,9 @@ def flush_policy(uplink_up: bool) -> tuple:
     if MQTT_ENABLED and uplink_up:
         return LOG_FLUSH_RECORDS_ONLINE, LOG_FLUSH_SECONDS_ONLINE
     return LOG_FLUSH_RECORDS_OFFLINE, LOG_FLUSH_SECONDS_OFFLINE
+
+
+# Every value is read, so the module is dropped. Clearing the name alone is not
+# enough: sys.modules still holds it, and with it every global of devices.py.
+_devices = None
+sys.modules.pop("devices", None)
