@@ -294,6 +294,23 @@ TCS3448_ADC_STEP = 599
 # lower it if the saturation flags in the status word come up.
 TCS3448_ALS_GAIN = 5
 
+# The gain stages a regulated run may choose from: 16x, 64x and 128x. Kept to
+# three, because every stage a run uses needs its own per-channel gain
+# correction (the datasheet's gain ratios scatter by up to 25 % below 16x and
+# above 256x; ams AN001051 recommends correcting regulated gains), and three
+# calibrated stages are what the thesis compares the strategies on.
+TCS3448_GAIN_STAGES = (5, 7, 8)
+
+# The window of the ams auto-gain (AN001051): a reading whose highest channel
+# lies between these fractions of full scale keeps its gain; outside it the
+# gain is recalculated towards the upper bound.
+TCS3448_GAIN_WINDOW = (0.50, 0.90)
+
+# Target for the gain the dark prediction picks: the highest stage whose
+# predicted peak stays below this fraction of full scale. Lower than the ams
+# bound, as a prediction carries the light's change since the last cycle.
+TCS3448_GAIN_PREDICT_TARGET = 0.80
+
 # Channel sequencing. Only the 18 channel mode fills every register the CCT and
 # lux calculation reads; in the 6 and 12 channel modes the unfilled channels
 # stay zero and the colour result is silently wrong.

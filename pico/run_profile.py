@@ -40,17 +40,24 @@ from config import (
     LED_PWM_HZ,
     LED_SETTLE_MS,
     SAMPLE_INTERVAL,
+    TCS3448_GAIN_STAGES,
     TCS3448_SMUX_CYCLES,
     TCS3448_SMUX_MODE,
 )
 from datenspec_const import (
     F_CAPTURE,
     F_DEFAULT,
+    F_GAIN_CONTROL,
+    F_MODE,
     F_NAMES,
     F_ON_MS,
     F_SAMPLE_INTERVAL_MS,
     F_SEQUENCE,
     F_SETTLE_MS,
+    F_STAGES,
+    GAIN_AMS,
+    GAIN_DARK,
+    GAIN_FIXED,
     ILL_BLUE,
     ILL_DARK,
     ILL_NIR,
@@ -61,6 +68,7 @@ from datenspec_const import (
 )
 
 LED_IDS = (LED_NIR, LED_BLUE, LED_VIS)
+GAIN_MODES = (GAIN_FIXED, GAIN_AMS, GAIN_DARK)
 ILLUMINATIONS = (ILL_DARK, ILL_NIR, ILL_BLUE, ILL_VIS)
 
 # The LED a non-dark illumination has to light.
@@ -211,6 +219,10 @@ class Profile:
     :type on_ms: int
     :ivar captures: Captures in acquisition order
     :type captures: list
+    :ivar gain_mode: How the gain is chosen, one of GAIN_MODES
+    :type gain_mode: str
+    :ivar gain_stages: Gain indices a regulated run chooses from, None if fixed
+    :type gain_stages: list | None
     """
 
     def __init__(
@@ -221,6 +233,8 @@ class Profile:
         settle_ms: int,
         on_ms: int,
         captures: list,
+        gain_mode: str = GAIN_FIXED,
+        gain_stages: list | None = None,
     ) -> None:
         """
         Stores the values; use from_dict() or load() to get a checked one.
@@ -231,6 +245,8 @@ class Profile:
         :param settle_ms: Settle time of every capture
         :param on_ms: On time of every capture
         :param captures: Capture objects in acquisition order
+        :param gain_mode: How the gain is chosen, one of GAIN_MODES
+        :param gain_stages: Gain indices a regulated run chooses from
         :return: None
         """
         self.name = name
@@ -239,6 +255,8 @@ class Profile:
         self.settle_ms = settle_ms
         self.on_ms = on_ms
         self.captures = captures
+        self.gain_mode = gain_mode
+        self.gain_stages = gain_stages
 
     # =================================================================
     # Loading
@@ -305,7 +323,10 @@ class Profile:
         captures = [
             _capture(raw, i, settle_ms, on_ms) for i, raw in enumerate(raw_captures)
         ]
-        profile = cls(name, interval, pwm_hz, settle_ms, on_ms, captures)
+        gain_mode, gain_stages = _gain_control(data.get(F_GAIN_CONTROL))
+        profile = cls(
+            name, interval, pwm_hz, settle_ms, on_ms, captures, gain_mode, gain_stages
+        )
         profile._check()
         return profile
 
@@ -319,6 +340,17 @@ class Profile:
         darks = [c for c in self.captures if c.ill == ILL_DARK]
         if len(darks) != 1:
             raise ProfileError("exactly one dark capture is required")
+
+        if self.gain_mode != GAIN_FIXED:
+            for i, c in enumerate(self.captures):
+                if c.gain not in self.gain_stages:
+                    raise ProfileError(
+                        f"capture {i}: gain {c.gain} is not one of the stages "
+                        f"{self.gain_stages}; a regulated capture starts on a stage"
+                    )
+        # The prediction reads the cycle's dark capture before the lit ones.
+        if self.gain_mode == GAIN_DARK and self.captures[0].ill != ILL_DARK:
+            raise ProfileError("gain_control dark needs the dark capture first")
 
         cycle_ms = 0
         on_ms = {led_id: 0.0 for led_id in LED_IDS}
@@ -386,6 +418,12 @@ class Profile:
                 F_SEQUENCE: self.sequence,
                 F_SETTLE_MS: self.settle_ms,
                 F_ON_MS: self.on_ms,
+                F_GAIN_CONTROL: {
+                    F_MODE: self.gain_mode,
+                    F_STAGES: (
+                        list(self.gain_stages) if self.gain_stages is not None else None
+                    ),
+                },
             },
         }
 
@@ -477,6 +515,49 @@ def _capture(raw: dict, index: int, settle_ms: int, on_ms: int) -> Capture:
             f"{capture.exposure_ms:.1f} ms plus {EXPOSURE_MARGIN_MS} ms margin"
         )
     return capture
+
+
+def _gain_control(raw) -> tuple:
+    """
+    Reads the profile's gain_control, fixed if it has none.
+
+    {"mode": "fixed"} keeps the gain each capture names. {"mode": "ams"} and
+    {"mode": "dark"} regulate it, choosing from "stages", which default to
+    every calibrated stage of config and may only name those.
+
+    :param raw: The profile's gain_control, or None
+    :return: (mode, stages); stages None for fixed
+    :rtype: tuple
+    :raises ProfileError: On an unknown mode or stages that are not allowed
+    """
+    if raw is None:
+        return GAIN_FIXED, None
+    if not isinstance(raw, dict):
+        raise ProfileError("gain_control must be an object")
+    mode = raw.get(F_MODE)
+    if mode not in GAIN_MODES:
+        raise ProfileError(f"gain_control.mode must be one of {GAIN_MODES}")
+    stages = raw.get(F_STAGES)
+    if mode == GAIN_FIXED:
+        if stages is not None:
+            raise ProfileError("gain_control.stages must be null for fixed")
+        return GAIN_FIXED, None
+
+    if stages is None:
+        stages = list(TCS3448_GAIN_STAGES)
+    if (
+        not isinstance(stages, list)
+        or len(stages) < 2
+        or any(isinstance(s, bool) or not isinstance(s, int) for s in stages)
+    ):
+        raise ProfileError("gain_control.stages must be a list of at least two gains")
+    if any(a >= b for a, b in zip(stages, stages[1:])):
+        raise ProfileError("gain_control.stages must be strictly ascending")
+    if any(s not in TCS3448_GAIN_STAGES for s in stages):
+        raise ProfileError(
+            f"gain_control.stages may only use the calibrated {TCS3448_GAIN_STAGES}"
+        )
+    return mode, stages
 
 
 def _required_int(data: dict, key: str, where: str, lo: int, hi: int) -> int:

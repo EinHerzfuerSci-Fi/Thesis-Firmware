@@ -19,6 +19,8 @@ PROFILES = {
         "pwm_hz": 10000,
         "settle_ms": 20,
         "on_ms": 200,
+        # The fixed reference the regulated profiles are compared against.
+        "gain_control": {"mode": "fixed", "stages": None},
         "captures": [
             {
                 "ill": "dark",
@@ -83,6 +85,84 @@ PROFILES = {
                 "ill": "vis",
                 "led": {"nir": 0.0, "blue": 0.0, "vis": 0.2},
                 "gain": 2,
+                "atime": 29,
+                "astep": 599,
+            },
+        ],
+    },
+    # standard regulated by the ams auto-gain (AN001051), for comparing gain
+    # strategies; every capture starts on the lowest stage, 16x.
+    "agc_ams": {
+        "sample_interval_s": 5,
+        "pwm_hz": 10000,
+        "settle_ms": 20,
+        "on_ms": 200,
+        "gain_control": {"mode": "ams", "stages": [5, 7, 8]},
+        "captures": [
+            {
+                "ill": "dark",
+                "led": {"nir": 0.0, "blue": 0.0, "vis": 0.0},
+                "gain": 5,
+                "atime": 29,
+                "astep": 599,
+            },
+            {
+                "ill": "nir",
+                "led": {"nir": 1.0, "blue": 0.0, "vis": 0.0},
+                "gain": 5,
+                "atime": 29,
+                "astep": 599,
+            },
+            {
+                "ill": "blue",
+                "led": {"nir": 0.0, "blue": 1.0, "vis": 0.0},
+                "gain": 5,
+                "atime": 29,
+                "astep": 599,
+            },
+            {
+                "ill": "vis",
+                "led": {"nir": 0.0, "blue": 0.0, "vis": 1.0},
+                "gain": 5,
+                "atime": 29,
+                "astep": 599,
+            },
+        ],
+    },
+    # standard with each lit capture's gain predicted from the cycle's dark
+    # capture; dark comes first, as the prediction needs it.
+    "agc_dark": {
+        "sample_interval_s": 5,
+        "pwm_hz": 10000,
+        "settle_ms": 20,
+        "on_ms": 200,
+        "gain_control": {"mode": "dark", "stages": [5, 7, 8]},
+        "captures": [
+            {
+                "ill": "dark",
+                "led": {"nir": 0.0, "blue": 0.0, "vis": 0.0},
+                "gain": 5,
+                "atime": 29,
+                "astep": 599,
+            },
+            {
+                "ill": "nir",
+                "led": {"nir": 1.0, "blue": 0.0, "vis": 0.0},
+                "gain": 5,
+                "atime": 29,
+                "astep": 599,
+            },
+            {
+                "ill": "blue",
+                "led": {"nir": 0.0, "blue": 1.0, "vis": 0.0},
+                "gain": 5,
+                "atime": 29,
+                "astep": 599,
+            },
+            {
+                "ill": "vis",
+                "led": {"nir": 0.0, "blue": 0.0, "vis": 1.0},
+                "gain": 5,
                 "atime": 29,
                 "astep": 599,
             },

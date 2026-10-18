@@ -4,13 +4,16 @@ One measurement cycle of the spectral sensor under the profile's illuminations.
 For every capture of the profile: light the LEDs, wait for the PIO's settle
 IRQ, start the sensor, wait out its exposure, read, and wait for the LEDs
 to switch off before the next one. The result is the tcs3448 list of a data
-record. Any failure along the way cuts the LEDs and gives None, which the
+record. The gain of each capture comes from the profile's gain control (see
+gain.py), which sees every capture of the cycle in turn, the dark one first
+when it predicts from it. Any failure along the way cuts the LEDs and gives None, which the
 record carries as the sensor not responding; a half cycle would pass as a
 measurement in the analysis.
 """
 
 import time
 
+import gain
 from datenspec_const import (
     F_ASTEP,
     F_ATIME,
@@ -24,6 +27,7 @@ from datenspec_const import (
     F_LUX,
     F_RAW,
     F_SAT,
+    ILL_DARK,
 )
 from drivers.leds import Leds
 from run_profile import Profile
@@ -51,6 +55,7 @@ class Cycle:
     :type sensor: TCS3448
     :ivar profile: The run profile
     :type profile: Profile
+    :ivar gains: The run's gain control, carrying its state across cycles
     """
 
     def __init__(self, leds: Leds, sensor: TCS3448, profile: Profile) -> None:
@@ -65,6 +70,7 @@ class Cycle:
         self.leds = leds
         self.sensor = sensor
         self.profile = profile
+        self.gains = gain.for_profile(profile)
 
     def run(self, start: int | None = None) -> list | None:
         """
@@ -81,6 +87,7 @@ class Cycle:
         if start is None:
             start = _ticks_ms()
         captures = []
+        dark = None
         for capture in self.profile.captures:
             self.leds.wait_done()
             setpoints = self.leds.illuminate(
@@ -91,31 +98,35 @@ class Cycle:
                 return None
 
             dt = _ticks_diff(_ticks_ms(), start)
-            if not self.sensor.start(capture.gain, capture.atime, capture.astep):
+            gain_index = self.gains.gain(capture, dark)
+            if not self.sensor.start(gain_index, capture.atime, capture.astep):
                 self._abort(f"{capture.ill}: sensor did not start")
                 return None
 
             reading = self._read(capture.exposure_ms)
             if reading is None:
+                self.gains.observe(capture, None, dark)
                 self._abort(f"{capture.ill}: sensor gave no reading")
                 return None
 
-            captures.append(
-                {
-                    F_ILL: capture.ill,
-                    F_LED: setpoints,
-                    F_DT: dt,
-                    F_GAIN: capture.gain,
-                    F_ATIME: capture.atime,
-                    F_ASTEP: capture.astep,
-                    F_RAW: reading["raw"],
-                    F_SAT: reading["sat"],
-                    F_LUX: reading["lux"],
-                    F_CCT: reading["cct"],
-                    F_CIE_X: reading["cie_x"],
-                    F_CIE_Y: reading["cie_y"],
-                }
-            )
+            captured = {
+                F_ILL: capture.ill,
+                F_LED: setpoints,
+                F_DT: dt,
+                F_GAIN: gain_index,
+                F_ATIME: capture.atime,
+                F_ASTEP: capture.astep,
+                F_RAW: reading["raw"],
+                F_SAT: reading["sat"],
+                F_LUX: reading["lux"],
+                F_CCT: reading["cct"],
+                F_CIE_X: reading["cie_x"],
+                F_CIE_Y: reading["cie_y"],
+            }
+            self.gains.observe(capture, captured, dark)
+            if capture.ill == ILL_DARK:
+                dark = captured
+            captures.append(captured)
 
         self.leds.wait_done()
         return captures

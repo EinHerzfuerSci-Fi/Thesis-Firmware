@@ -167,6 +167,7 @@ class TestStart:
                 "sequence": ["dark", "nir", "blue", "vis"],
                 "settle_ms": 20,
                 "on_ms": 200,
+                "gain_control": {"mode": "fixed", "stages": None},
             },
         }
 
@@ -181,7 +182,12 @@ class TestStart:
         assert start["profile"] == "fast"
         assert start["cfg"] == {
             "sample_interval_ms": 2000,
-            "capture": {"sequence": ["dark", "nir"], "settle_ms": 10, "on_ms": 170},
+            "capture": {
+                "sequence": ["dark", "nir"],
+                "settle_ms": 10,
+                "on_ms": 170,
+                "gain_control": {"mode": "fixed", "stages": None},
+            },
         }
         assert control.profile.name == "fast"
         assert control.profile.sample_interval_s == 2
