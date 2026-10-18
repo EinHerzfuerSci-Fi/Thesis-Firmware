@@ -1,0 +1,83 @@
+Firmware: storage.py spec-konform fertigstellen (Datenspec v0.3.0) @parallel(false) @tags(thesis, firmware)
+	Ziel: storage.py ist die dauerhafte Kopie aller Pico-Records auf der SD-Karte (JSON Lines) und liefert die Statuswerte für tele.sd, tele.buf und info.sd.
+	Abgrenzung: Header-Erzeugung (v, k, dev, fw, boot, run, seq, up, ts), NTP, Runs/cmd/ack und MQTT sind NICHT Teil dieses Projekts. storage.py bekommt fertige Records und schreibt sie, erzeugt aber selbst keinen Header. Nur die Fehler-Records (err) brauchen eine Schnittstelle zum Record-Builder, siehe Phase 3.
+	Referenz: Thesis-Datenspec v0.3.0, README Abschnitte Conventions, Time, Field reference (err, tele.sd, tele.buf, info.sd). Der Ist-Stand ist in storage.py und config.py (LOG_*, ERR_BUFFER_RECORDS).
+	- Phase 0: Entscheidungen vorab @parallel(true) @estimate(1h)
+		Bevor Code geändert wird, diese Punkte festlegen. Sie bestimmen die Schnittstelle der späteren Phasen.
+		- Schnittstelle festlegen: Storage.write_record(record: dict, flush: bool = False) als einziger öffentlicher Schreibweg @estimate(15m)
+			Heute ist _write privat, und es gibt keinen öffentlichen Weg, einen Record zu schreiben. Der Aufrufer (Sampler/Run-Logik) baut den kompletten Record inklusive Header. Storage ändert den Record nicht.
+		- Entscheiden: Puffer hält serialisierte Zeilen (str) statt dicts @estimate(30m)
+			Ein dict mit verschachtelten Captures belegt in MicroPython deutlich mehr RAM als seine JSON-Zeile. Serialisiert einmal und dieselbe Zeile für SD und MQTT zu verwenden würde auch die Zusage "SD und Stream tragen dieselben Bytes" aus mqtt_helper.py garantieren.
+		- Entscheiden: neue Logdatei pro Boot (Dateiname z. B. nach Boot-Nummer) oder fortlaufend wie bisher @estimate(15m)
+			Die Spec schreibt keine Dateinamen vor. Eine Datei pro Boot erleichtert die Zuordnung zu (dev, boot). Fortlaufend (00000.jsonl, 00001.jsonl) funktioniert aber auch, da boot im Record steht.
+		- Entscheiden: Fehler-Record über Callback (on_error) vom Aufrufer bauen lassen @estimate(15m)
+			Storage kennt weder dev, fw, boot noch seq. Deshalb meldet es (module, reason, code, state) an einen Callback, der den vollständigen err-Record mit Header baut und wieder an write_record und MQTT gibt. Regel gegen Rekursion festlegen: ein Fehler beim Schreiben eines err-Records erzeugt keinen weiteren err-Record.
+	- Phase 1: Zustandsmodell und Vokabular @estimate(1h)
+		- Zustandsnamen auf die Spec-Enum umstellen: UNMOUNTED -> DISCONNECTED, MOUNTED -> CONNECTED, DEGRADED bleibt @estimate(30m)
+			Die Spec nutzt für tele.sd.state und err.state genau DISCONNECTED | CONNECTED | DEGRADED. state_name liefert danach direkt den Wire-Wert. Konstanten aus datenspec_const.py (STATE_*) verwenden, nicht neu als Literale schreiben. Alle Stellen mit den alten Namen anpassen (_STATE_NAMES, __repr__, Vergleiche).
+		- Interne Integer-Zustände nie in Records schreiben, nur state_name @estimate(15m)
+			Ist-Fehler in _record_error: "state": self._state schreibt 0/1/2 in den Record. Die Spec erwartet den String.
+		- Konstanten aus Thesis-Datenspec/pico/datenspec_const.py importierbar machen (Kopie oder Upload auf den Pico) @estimate(15m)
+			Die Datei liegt nur im Submodul. Auf dem Pico muss sie im Root neben storage.py liegen.
+	- Phase 2: Öffentliche Schreib-API @estimate(2h)
+		- Öffentliches write_record(record, flush=False) implementieren, _write intern lassen @estimate(45m)
+			Verhalten wie heute _write: bei MOUNTED auf die Karte schreiben, bei Fehler degradieren und den Record zusätzlich puffern. Rückgabe True, wenn der Record die Karte erreicht hat.
+		- Sofort flushen bei Records, deren Verlust die Auswertung beschädigt: run (start/end), info, err @estimate(30m)
+			Ein fehlender run-end-Record markiert den Run in der Pipeline als aborted. Die Aufrufer übergeben flush=True. Die Flush-Policy für normale data-/tele-Records bleibt zeit- und mengengesteuert.
+		- Unbrauchbare Records abfangen, ohne die Datei zu beschädigen: json.dumps in try/except (TypeError, ValueError) @estimate(30m)
+			Ein NaN-Float oder ein nicht serialisierbarer Wert darf nie als halbe Zeile in der Datei landen. Serialisieren, bevor geschrieben wird, und bei Fehler verwerfen und melden. Prüfen, ob MicroPython json.dumps NaN als ungültiges JSON ausgibt.
+		- Prüfen, wie json.dumps in MicroPython formatiert (Trennzeichen) und ob kompakte Ausgabe wie in examples/valid nötig/möglich ist @estimate(15m)
+			Beide Formen sind gültiges JSON. Kompakt spart Platz auf Karte und RAM.
+	- Phase 3: err-Records nach Spec @estimate(2h)
+		- _record_error auf den Callback-Weg umbauen: übergibt (module="storage", reason, code, state_name) @estimate(45m)
+			Spec err: module (Pflicht, fehlt heute), reason, code (int), state (String oder null). Nicht mehr in storage.py: "ts" und "lvl", beide gehören nicht in einen err-Record.
+		- Fehlercode immer als int liefern @estimate(15m)
+			Heute e.args[0] if e.args else 0. Prüfen, dass das auch bei Exceptions ohne errno-Argument ein int bleibt (strikte Typen: kein Float, kein String).
+		- Fehler tatsächlich auf die SD schreiben, nicht nur in den err_buffer @estimate(45m)
+			Ist-Fehler: _record_error ruft nur _emit (print) auf und legt den Record in _err_buffer. Im Zustand MOUNTED landen Fehler dadurch nie in der Logdatei, sondern erst beim nächsten Mount. Fehler laufen künftig über denselben Schreibweg wie alle anderen Records.
+		- Reason-Texte lesbar machen ("mounting" -> z. B. "SD card mount failed") @estimate(15m)
+			Die Spec nennt reason eine menschenlesbare Beschreibung. Optional, aber gut für die spätere Auswertung.
+		- Entscheiden, ob die Dedup-Logik (_last_err) bleibt @estimate(15m)
+			Gleiche Fehler hintereinander werden unterdrückt. Die Spec verbietet das nicht. Da seq erst bei tatsächlich gesendeten Records vergeben wird, entstehen keine falschen Lücken.
+	- Phase 4: RAM-Puffer begrenzen und auf tele.buf ausrichten @estimate(3h)
+		- Puffer als echten Ringpuffer mit Obergrenze umsetzen (LOG_BUFFER_RECORDS wird heute nirgends erzwungen) @estimate(1h)
+			_buffer ist eine unbegrenzte Liste. Bei längerem SD-Ausfall droht MemoryError. Die Spec verlangt tele.buf.fill <= tele.buf.cap, das ist heute nicht herstellbar.
+		- Obergrenze gegen reale Recordgröße prüfen und LOG_BUFFER_RECORDS anpassen @estimate(1h)
+			180 Records (15 min bei 5 s) sind mit einem data-Record mit mehreren TCS3448-Captures wahrscheinlich zu groß für den freien Heap. Recordgröße messen (len der JSON-Zeile) und mem_free beobachten. Ggf. Cap in Bytes begrenzen, aber tele.buf meldet Records.
+		- Verhalten bei Überlauf festlegen (ältesten verwerfen) und das Verwerfen als err oder log melden @estimate(30m)
+			Verworfene Records erscheinen in der Pipeline als seq-Lücke in ihrem Kind. Das ist nach Spec zulässig, soll aber sichtbar sein.
+		- Reihenfolge beim Nachschreiben erhalten (_drain_buffers schreibt heute alle err vor allen data-Records) @estimate(30m)
+			Entweder ein gemeinsamer Puffer in Eingangsreihenfolge oder bewusst getrennt mit dokumentierter Reihenfolge. Doppelte Zeilen durch einen halb geschriebenen Record vor dem Degradieren sind erlaubt, die Pipeline dedupliziert nach (dev, boot, k, seq).
+	- Phase 5: Dateiebene @estimate(3h)
+		- Rotation implementieren (_rotate_if_needed ist heute pass) @estimate(1h30m)
+			Ab LOG_ROTATE_BYTES: flush, schließen, nächste Datei öffnen. _next_log_path liefert die Nummer bereits. Fehler beim Rotieren degradieren wie beim Schreiben.
+		- Abgeschnittene letzte Zeile beim Mount reparieren @estimate(1h)
+			Nach einem Stromverlust kann die letzte Zeile unvollständig sein. Beim Öffnen im Append-Modus würde der nächste Record an diese Zeile gehängt und beide wären unlesbar. Beim Mount prüfen, ob die Datei mit einem Zeilenumbruch endet, sonst einen schreiben.
+		- Dateiauswahl nach Entscheidung aus Phase 0 anpassen (pro Boot oder fortlaufend) @estimate(30m)
+	- Phase 6: Zeitbasis @estimate(45m)
+		- Flush-Timer von time.time() auf ticks_ms/ticks_diff umstellen @estimate(30m)
+			_last_flush_time nutzt Wanduhrzeit. Nach dem NTP-Sync springt time.time() (Pico-Epoche 2000 bzw. Defaultwert -> echte Zeit), dann löst die Zeitgrenze sofort oder nie aus. Die Spec sagt dasselbe: Intervalle nie aus ts, sondern aus einer monotonen Uhr. Gilt analog für mqtt_helper.py (_next_attempt, _last_tx); als eigene Aufgabe vormerken.
+		- Überlauf von ticks_ms (ca. 12,4 Tage) berücksichtigen: nur ticks_diff vergleichen @estimate(15m)
+	- Phase 7: Statusabfragen für tele und info @estimate(1h30m)
+		- Eigenschaft für tele.sd: state_name in Spec-Vokabular (aus Phase 1) @estimate(10m)
+		- Eigenschaften buffer_fill und buffer_cap für tele.buf @estimate(20m)
+			Sicherstellen, dass fill <= cap immer gilt, auch direkt nach dem Überlauf.
+		- Methode capacity() -> (total, free) in Bytes oder None ohne Karte, für info.sd @estimate(45m)
+			Über os.statvfs(mount_point). Nur bei MOUNTED, sonst None (die Spec will info.sd = null ohne Karte). Garantiert free <= total. Prüfen, ob die Werte in Bytes sind (f_frsize * Blöcke) und als int ausgegeben werden.
+		- uplink_status vom MQTT_Handler.connected setzen lassen @estimate(15m)
+			Das Attribut bestimmt die Flush-Policy. Eine kleine Verbindung im Sampler reicht (storage.uplink_status = mqtt.connected pro Zyklus).
+	- Phase 8: Tests @estimate(4h)
+		- Host-Testgerüst anlegen: Stubs für micropython.const, machine, rp2, ubinascii und config, Fake-Treiber für die SD @estimate(1h30m)
+			pytest ist bereits in pyproject.toml. config.py importiert rp2 und machine beim Import, deshalb braucht es Stubs oder ein Testmodul für config.
+		- datenspec v0.3.0 als Dev-Abhängigkeit aufnehmen @estimate(30m)
+			Zum Beispiel aus dem Submodul-Pfad Thesis-Datenspec (Python >= 3.14 dort; die Firmware-Repo-Version steht auf >= 3.12, das vorher klären). Alternativ jsonschema gegen schemas/*.schema.json.
+		- Test: jede in die Datei geschriebene Zeile besteht parse_record(line, forbid_extra=True) für err- und data-Beispiele @estimate(45m)
+			Die Beispielzeilen aus Thesis-Datenspec/examples/valid dienen als Eingabe und als Vergleich.
+		- Test: Degradieren und Remount (Schreibfehler, Puffer füllt, Mount holt nach, Reihenfolge, keine Verluste innerhalb der Obergrenze) @estimate(45m)
+		- Test: Puffer-Obergrenze, fill <= cap, Überlaufmeldung @estimate(15m)
+		- Test: Rotation und abgeschnittene letzte Zeile @estimate(15m)
+	- Phase 9: Abnahme auf dem Gerät @estimate(2h)
+		- Auf dem Pico: Records schreiben, Karte ziehen, Daten am Laptop mit parse_record validieren @estimate(1h)
+		- Stromverlust-Test: während des Schreibens trennen, danach prüfen, dass die Datei lesbar bleibt und die nächste Zeile intakt ist @estimate(30m)
+		- Kartenentnahme im Betrieb: Zustand DEGRADED, Puffer füllt sich, nach Wiedereinstecken wird nachgeschrieben (remount) @estimate(30m)
+		- storage.py-Docstrings und die Hinweise in config.py (LOG_*) auf den neuen Stand bringen @estimate(30m)

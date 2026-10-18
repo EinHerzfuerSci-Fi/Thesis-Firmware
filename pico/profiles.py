@@ -168,4 +168,72 @@ PROFILES = {
             },
         ],
     },
+    # Stray light alone: every LED off, so the sensor sees only what reaches
+    # it from outside, at standard's dark settings.
+    "test_dark": {
+        "sample_interval_s": 5,
+        "pwm_hz": 10000,
+        "settle_ms": 20,
+        "on_ms": 200,
+        "gain_control": {"mode": "fixed", "stages": None},
+        "captures": [
+            {
+                "ill": "dark",
+                "led": {"nir": 0.0, "blue": 0.0, "vis": 0.0},
+                "gain": 5,
+                "atime": 29,
+                "astep": 599,
+            },
+        ],
+    },
+    # What arrives under the blue LED, at standard's blue settings. The dark
+    # capture every profile needs comes first, the stray light to subtract.
+    "test_blue": {
+        "sample_interval_s": 5,
+        "pwm_hz": 10000,
+        "settle_ms": 20,
+        "on_ms": 200,
+        "gain_control": {"mode": "fixed", "stages": None},
+        "captures": [
+            {
+                "ill": "dark",
+                "led": {"nir": 0.0, "blue": 0.0, "vis": 0.0},
+                "gain": 5,
+                "atime": 29,
+                "astep": 599,
+            },
+            {
+                "ill": "blue",
+                "led": {"nir": 0.0, "blue": 1.0, "vis": 0.0},
+                "gain": 5,
+                "atime": 29,
+                "astep": 599,
+            },
+        ],
+    },
+    # What arrives under the NIR LED, at standard's nir settings, with the
+    # dark capture first as in test_blue.
+    "test_nir": {
+        "sample_interval_s": 5,
+        "pwm_hz": 10000,
+        "settle_ms": 20,
+        "on_ms": 200,
+        "gain_control": {"mode": "fixed", "stages": None},
+        "captures": [
+            {
+                "ill": "dark",
+                "led": {"nir": 0.0, "blue": 0.0, "vis": 0.0},
+                "gain": 5,
+                "atime": 29,
+                "astep": 599,
+            },
+            {
+                "ill": "nir",
+                "led": {"nir": 1.0, "blue": 0.0, "vis": 0.0},
+                "gain": 5,
+                "atime": 29,
+                "astep": 599,
+            },
+        ],
+    },
 }

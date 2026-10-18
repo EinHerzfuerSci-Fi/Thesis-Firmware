@@ -586,7 +586,7 @@ class MQTT_Handler:
             client_id=self._device_id,
             server=self._broker,
             port=config.MQTT_PORT,
-            user=config.MQTT_USER or None,
+            user=self._device_id,
             password=config.MQTT_PASSWORD or None,
             keepalive=config.MQTT_KEEPALIVE,
             timeout_s=config.MQTT_SOCKET_TIMEOUT,

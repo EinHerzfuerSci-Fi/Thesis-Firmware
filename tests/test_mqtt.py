@@ -159,6 +159,7 @@ def test_client_gets_device_id_and_bounds(mqtt, clients):
     mqtt.connect()
     kw = current(clients).kwargs
     assert kw["client_id"] == DEV
+    assert kw["user"] == DEV
     assert kw["timeout_s"] == config.MQTT_SOCKET_TIMEOUT
     assert kw["max_msg"] == config.MQTT_CMD_QUEUE_BYTES
 

@@ -78,6 +78,19 @@ BATTERY_POWERED = _device("BATTERY_POWERED", False)
 
 
 # =====================================================================
+# Watchdog
+# =====================================================================
+
+# Hardware watchdog timeout in ms, started with the loop (see watchdog.py).
+# 1000 to 8388 on the rp2 port. It has to outlast the longest single step
+# between two feeds: an MQTT connect that runs into MQTT_SOCKET_TIMEOUT, or
+# a capture cycle with every LED at its LED_MAX_ON_MS. 0 switches it off;
+# set that in devices.py for a development board, because a watchdog that
+# runs cannot be stopped and resets the board under the REPL after Ctrl-C.
+WATCHDOG_MS = _device("WATCHDOG_MS", 8000)
+
+
+# =====================================================================
 # Wi-Fi
 # =====================================================================
 
@@ -158,11 +171,11 @@ MQTT_BROKER_PROBE_HOSTS = 13
 MQTT_BROKER_PROBE_TIMEOUT = 0.3
 
 MQTT_PORT = 1883
-MQTT_USER = _secrets.get("mqtt_user", "")
 MQTT_PASSWORD = _secrets.get("mqtt_password", "")
 MQTT_KEEPALIVE = 60
 
-# Must be unique per broker; the chip ID guarantees that.
+# Must be unique per broker; the chip ID guarantees that. It is also the MQTT
+# user name, so the broker ACL can bind each user to its own thesis/{device_id}/.
 MQTT_CLIENT_ID = DEVICE_ID
 
 

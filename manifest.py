@@ -1,8 +1,8 @@
 # Freeze manifest for the production firmware, built by tools/build_fw.py.
 #
 # Everything that decides what the device does is frozen here and covered by
-# the image's hash. Only main.py (one import), devices.py (literals, checked
-# by tools/check_devices.py) and secrets.json stay on the filesystem.
+# the image's hash. Only main.py (hands over to supervisor), devices.py (literals,
+# checked by tools/check_devices.py) and secrets.json stay on the filesystem.
 #
 # The functions and $(...) variables are provided by MicroPython's manifest
 # tooling, see docs/reference/manifest.rst in the MicroPython tree.
@@ -30,7 +30,9 @@ module("records.py", base_path="pico")
 module("run_control.py", base_path="pico")
 module("run_profile.py", base_path="pico")
 module("storage.py", base_path="pico")
+module("supervisor.py", base_path="pico")
 module("version.py", base_path="pico")  # written by tools/prepare.py
+module("watchdog.py", base_path="pico")
 package("drivers", base_path="pico")
 package("net", base_path="pico")
 

@@ -9,6 +9,11 @@ Boot: counters and the record builder, card, Wi-Fi, uplink, a short wait
 for the first NTP sync, then info, retained, once per boot. tele follows
 every TELE_INTERVAL_S, inside and outside runs. What the firmware has to
 say goes through log instead of print; failures are err records.
+
+Importing this module boots the device; run() is the loop, started by the
+supervisor. The watchdog starts with the loop. What escapes the loop is
+reported, the run ended and the card closed before it goes on to the
+supervisor, which resets the board.
 """
 
 import time
@@ -18,6 +23,7 @@ import config
 import log
 import records
 import version
+import watchdog
 from alarms import Alarms
 from capture import Cycle
 from config import BOOT_COUNTER_PATH, RUN_COUNTER_PATH
@@ -272,6 +278,7 @@ def idle(wait_ms: int, until=None) -> None:
     """
     deadline = _ticks_add(_ticks_ms(), max(wait_ms, 0))
     while True:
+        watchdog.feed()
         if link_up():
             ntp.service()
         if until is not None and until():
@@ -392,38 +399,91 @@ def abort(e: Exception) -> None:
     :return: None
     """
     global cycle
-    code = e.args[0] if isinstance(e, OSError) and e.args else 0
-    reporter(MODULE, "sample: " + repr(e), code, None)
+    reporter(MODULE, "sample: " + repr(e), _errno(e), None)
     emit(control.fail())
+    _leds_off()
+    cycle = None
+
+
+def _errno(e: BaseException) -> int:
+    """err.code for an exception: its errno if it is an OSError, else 0."""
+    return e.args[0] if isinstance(e, OSError) and e.args else 0
+
+
+def _leds_off() -> None:
+    """Darkens the LEDs if they were brought up, ignoring a failing driver."""
     if leds is not None:
         try:
             leds.off()
         except OSError:
             pass
-    cycle = None
 
 
-# The loop never ends: inside a run it measures on the run's profile, outside
-# one it keeps reading the DHT22 at the device's interval, so the alarms are
-# watched whether or not a run is active. cmds are taken at the start of every
-# cycle, so a run started or stopped by one takes effect in the same cycle.
-# The profile is read once per cycle: a run that ended and a new one that
-# started between two cycles brings its own interval and captures.
-while True:
-    began = _ticks_ms()
-    take_cmds()
-    profile = control.profile
-    if profile is not None:
+def shutdown(e: BaseException) -> None:
+    """
+    Leaves the run, the LEDs and the card safe for the reset that follows.
+
+    A failure is reported first, then the run it ends; Ctrl-C ends nothing,
+    so a run interrupted in development has no end record. Every step runs
+    whatever the one before raised: with the heap exhausted the records may
+    not get out, but the card is still closed.
+
+    :param e: What escaped the loop
+    :return: None
+    """
+    steps = [_leds_off, store.unmount]
+    if isinstance(e, Exception):
+        steps.insert(0, lambda: reporter(MODULE, "loop: " + repr(e), _errno(e), None))
+        steps.insert(1, lambda: emit(control.fail()))
+    for step in steps:
         try:
-            measure(profile)
-        except Exception as e:  # noqa: BLE001 - any failure ends the run
-            abort(e)
-        interval_ms = profile.sample_interval_ms
-    else:
-        dht22_field, up_ms = watch()
-        emit(alarms.check(dht22_field, None, up_ms))
-        interval_ms = config.SAMPLE_INTERVAL * 1000
-    emit(control.tick())
-    if telemetry.due():
-        emit([records.build(K_TELE, telemetry.body())])
-    idle(interval_ms - _ticks_diff(_ticks_ms(), began))
+            step()
+        except Exception:  # noqa: BLE001, S110 - the next step still has to run
+            pass
+
+
+def run() -> None:
+    """
+    The loop: never returns, unless something escapes it.
+
+    Inside a run it measures on the run's profile, outside one it keeps
+    reading the DHT22 at the device's interval, so the alarms are watched
+    whether or not a run is active. cmds are taken at the start of every
+    cycle, so a run started or stopped by one takes effect in the same
+    cycle. The profile is read once per cycle: a run that ended and a new
+    one that started between two cycles brings its own interval and
+    captures.
+
+    The watchdog is fed at the start of every cycle, after the uplink had
+    its turn and throughout the wait, so no single step may block longer
+    than config.WATCHDOG_MS.
+
+    :return: None
+    :raises BaseException: Whatever escaped the loop, after shutdown()
+    """
+    if watchdog.start(config.WATCHDOG_MS):
+        log.log(LVL_INFO, MODULE, "watchdog on", {"timeout_ms": config.WATCHDOG_MS})
+    try:
+        while True:
+            began = _ticks_ms()
+            watchdog.feed()
+            take_cmds()
+            watchdog.feed()
+            profile = control.profile
+            if profile is not None:
+                try:
+                    measure(profile)
+                except Exception as e:  # noqa: BLE001 - any failure ends the run
+                    abort(e)
+                interval_ms = profile.sample_interval_ms
+            else:
+                dht22_field, up_ms = watch()
+                emit(alarms.check(dht22_field, None, up_ms))
+                interval_ms = config.SAMPLE_INTERVAL * 1000
+            emit(control.tick())
+            if telemetry.due():
+                emit([records.build(K_TELE, telemetry.body())])
+            idle(interval_ms - _ticks_diff(_ticks_ms(), began))
+    except BaseException as e:
+        shutdown(e)
+        raise

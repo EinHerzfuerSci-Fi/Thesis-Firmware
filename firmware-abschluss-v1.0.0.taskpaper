@@ -1,0 +1,107 @@
+Firmware: Thesis-Firmware v1.0.0 fertigstellen (Datenspec v0.3.0) @parallel(false) @tags(thesis, firmware)
+	Ziel: Der Pico 2 W misst im Dauerbetrieb, schreibt jeden Record spec-konform (Datenspec v0.3.0, Schema v2) auf die SD-Karte, publiziert ihn per MQTT auf thesis/{device_id}/..., führt Runs auf Kommando vom Laptop aus und übersteht Ausfälle von Karte, WLAN, Broker und Strom ohne Datenverlust innerhalb der Puffergrenzen.
+	Abgrenzung: Die Arbeit an storage.py steht im eigenen Projekt "storage.py spec-konform fertigstellen" (storage-spec-v0.3.0.taskpaper) und wird hier nur als Meilenstein geführt. Auswertung, Pipeline und Laptop-CLI gehören nicht zu diesem Projekt.
+	Ist-Stand (Oktober 2026): Treiber für DS18B20, DHT22, TCS3448 und SD vorhanden. wifi_helper und mqtt_helper (uncommitted auf Branch MQTT) funktionieren, aber noch nicht nach Spec. main.py ist ein Funktionstest-Skript ohne Header, Storage und MQTT. LEDs, PIO, NTP, Runs, cmd/ack, tele, info, alert und log fehlen ganz.
+	- Phase 0: Aufräumen und Grundlage @parallel(true) @estimate(2h)
+		- Stand auf Branch MQTT committen (mqtt_helper.py, config.py, storage.py) @estimate(15m)
+			.idea-Änderungen getrennt oder gar nicht committen.
+		- datenspec_const.py auf den Pico bringen und überall statt eigener Literale verwenden @estimate(30m)
+			Topics (T_*), QoS/Retain, SCHEMA_VERSION, Zustands-Enums. Deploy kopiert die Datei aus dem Submodul, damit sie nie von Hand abweicht.
+		- Firmware-Version festlegen: FW_VERSION als SemVer mit Git-Hash (z. B. 1.0.0+f33c1c4) @estimate(30m)
+			Header-Feld fw. Am einfachsten schreibt das Deploy-Skript eine version.py mit dem aktuellen Hash.
+		- Deploy-Skript mit mpremote: pico/, lib/, datenspec_const.py und version.py kopieren, secrets.json nur auf Wunsch @estimate(45m)
+		- test.py und andere Bastelskripte entfernen oder nach tools/ verschieben @estimate(10m)
+	- Phase 1: Record-Kern (Header) @estimate(5h)
+		Grundlage für alles Weitere. Erst danach lohnen sich Storage-Fehler-Callback, MQTT, Runs und tele.
+		- Modul records.py: build(kind, body, run=None) erzeugt v, k, dev, fw, boot, run, seq, up, ts @estimate(1h)
+			Einzige Stelle, die einen Header baut. Rückgabe ist der fertige Record bzw. direkt die serialisierte Zeile (siehe Entscheidung im Storage-Projekt: Puffer hält str).
+		- dev als vollständige 16-stellige Hex-ID aus machine.unique_id() @estimate(15m)
+			DEVICE_NAME nutzt heute nur die letzten 8 Zeichen, das bleibt als Anzeigename. dev muss ^[0-9a-f]{16}$ erfüllen. Auf dem RP2350 prüfen, dass unique_id 8 Byte liefert.
+		- Boot-Zähler auf Flash: beim Start lesen, erhöhen, schreiben, dann erst verwenden @estimate(45m)
+			Atomar schreiben (temporäre Datei + os.rename), damit ein Stromverlust die Datei nicht leert.
+		- Run-Zähler auf Flash nach demselben Muster @estimate(30m)
+			Spec: erhöhen und schreiben vor dem run-start-Record, damit eine ID nie doppelt vergeben wird.
+		- seq-Zähler pro Kind: data pro Run ab 0, alle anderen pro Boot @estimate(30m)
+		- Monotone Uhr up: ticks_ms mit ticks_diff akkumulieren, Auflösung ms, als float in s @estimate(45m)
+			Spec verlangt Schutz gegen den Überlauf nach ca. 12,4 Tagen. Gleiche Uhr für Flush-Timer, MQTT-Backoff und Sample-Intervall verwenden.
+		- NTP: Sync nach WLAN-Verbindung, periodischer Resync, ts = null bis zum ersten Sync @estimate(1h)
+			ntptime.settime(), danach Unix-Zeit aus time.time() + Epoch-Offset prüfen (MicroPython-Epoche). last_up und last_corr für tele.ntp merken. up und ts im selben Moment erfassen.
+		- Host-Test: erzeugte Header bestehen parse_record(forbid_extra=True) @estimate(30m)
+	- Meilenstein: Projekt "storage.py spec-konform fertigstellen" abgeschlossen @estimate(0)
+		Abhängigkeiten zu diesem Projekt: Fehler-Callback braucht records.build (Phase 1), uplink_status braucht MQTT_Handler.connected (Phase 2).
+	- Phase 2: MQTT auf Spec bringen @estimate(4h)
+		- Topics auf thesis/{device_id}/<kind> umstellen (heute platform/<device_name>/...) @estimate(30m)
+			device_id ist dev (16 Hex), nicht DEVICE_NAME. MQTT_TOPIC_* in config.py durch T_* aus datenspec_const ersetzen.
+		- Routing nach "k" statt "lvl", alle Pico-Kinds: data, tele, alert/{alarm_id}, err, log, info, run, cmd/ack @estimate(45m)
+			Retain laut Spec nur für alert, info und status. publish_* nimmt die fertige Zeile, damit SD und Stream dieselben Bytes tragen.
+		- Zähler reconnects, pub_ok, pub_fail für tele.mqtt @estimate(20m)
+		- Zeitbasis von time.time() auf die monotone Uhr umstellen (_next_attempt, _last_tx) @estimate(30m)
+			time.time() springt beim NTP-Sync, Backoff und Ping würden sofort oder nie auslösen.
+		- Fehler über on_error als err-Record (module="mqtt", reason, code, state) melden @estimate(20m)
+		- cmd empfangen: subscribe auf thesis/{dev}/cmd und thesis/all/cmd, set_callback, check_msg() pro Zyklus @estimate(1h)
+			Nach jedem Reconnect neu abonnieren (clean session). Nachrichten nur in eine Queue legen, die Run-Logik verarbeitet sie.
+		- Prüfen, ob umqtt.simple QoS-1-Publish mit Socket-Timeout zuverlässig zurückkehrt, wenn der Broker hängt @estimate(30m)
+	- Phase 3: Sensoren und data-Record @estimate(10h)
+		- DS18B20: m.ds18b20 als Map mit genau einem ROM-Key, null wenn der Bus nicht antwortet @estimate(30m)
+			Treiber liefert bereits {rom_hex: temp|None} und 85,0 -> None. Bei mehr als einem Sensor Fehler melden, bei leerem Bus null statt {}.
+		- DHT22: m.dht22 = {t, rh} mit rh als Anteil 0…1 (Treiber liefert Prozent) @estimate(20m)
+			Ganze Gruppe null, wenn der Sensor nicht antwortet. Mindestabstand 2 s zwischen Messungen beachten.
+		- DHT22-Treiber dht22_driver.py fertigstellen oder entfernen (heute 19 Zeilen Testcode) @estimate(30m)
+		- LED-Hardware: nir, blue, vis an GPIOs, Pins und peak_nm in config.py eintragen @estimate(1h)
+		- PWM-Dimmung der LEDs, Duty-Cycle als Sollwert 0…1 @estimate(1h)
+		- PIO-Programm: LEDs synchron zur TCS3448-Integration schalten, nie während einer Integration umschalten @estimate(3h)
+			Version des Programms als pio.prog, Takt als pio.hz für info. Entscheiden, ob pwm.sync (Integration und PWM phasengekoppelt) erreichbar ist.
+		- PWM auf der Hardware nachmessen, mit Profil "dimmed" @estimate(1h)
+			Das Profil ist dafür nötig und liegt in profiles.py: nir 0.5, blue 0.5, vis 0.2. Mit Logikanalysator oder Oszilloskop an GPIO 16/15/18 prüfen: Periode 100 µs, High-Zeit passend zum Duty, 20 ms bis zum Settle-IRQ, Duty 1.0 (Profil standard) durchgehend high und danach low. Prüfen, ob der Konstantstromtreiber der vis-LED 10 kHz sauber folgt. Gilt für PROG led_pwm_gate/2 (Pegelbit für Duty 1.0).
+		- Capture-Zyklus: Sequenz dark, nir, blue, vis mit settle_ms und on_ms; pro Capture ill, led, dt, gain, atime, astep, raw, sat @estimate(2h)
+			Genau ein dark-Capture pro Zyklus, darin alle Duty-Cycles 0. dt relativ zum up des Records. raw.vis_2/vis_3 optional mitsenden. Flicker-Slots nicht senden.
+		- AGC entscheiden: fester Gain (heute x16) oder automatische Regelung mit Rücklesen des tatsächlichen Gains @estimate(1h)
+			Wert geht als tcs3448.agc in info.
+		- Sampler: baut aus den Messungen den data-Record über records.build, nur innerhalb eines Runs @estimate(45m)
+	- Phase 4: Runs und Kommandos @estimate(4h)
+		- Run-Zustandsautomat: idle -> running -> idle, genau ein aktiver Run @estimate(1h) @done(2026-10-18)
+		- run start: Run-Zähler erhöhen und speichern, run-Record (dur, session, cmd_id) mit flush schreiben, data-seq auf 0 @estimate(45m) @done(2026-10-18)
+		- run end: reason duration | manual | error, n_data, cmd_id, mit flush schreiben @estimate(45m) @done(2026-10-18)
+			Bei unbehandelter Exception im Sampler den Run mit reason "error" beenden, bevor neu gestartet wird. Umgesetzt in app.abort: err-Record (module app), dann run end, LEDs aus.
+		- cmd start/stop verarbeiten und immer mit ack (ok | rejected | error, msg) antworten @estimate(1h) @done(2026-10-18)
+			start bei laufendem Run -> rejected. stop mit fremder Run-ID -> rejected. dur null -> konfigurierte Standarddauer (RUN_DUR_DEFAULT in config.py). Doppelte cmd-IDs (QoS 1) nicht zweimal ausführen: die letzten RUN_CMD_IDS_KEPT acks werden gehalten und identisch (gleiche seq) wiederholt.
+		- Lokaler Start ohne Laptop (z. B. Taster oder Autostart-Option), cmd_id = null @estimate(30m) @cancelled(2026-10-18)
+			Für v1.0.0 out of scope. RunControl.start() ohne cmd_id bleibt als Schnittstelle; app.py startet keinen Run mehr beim Boot.
+	- Phase 5: tele, info, alert, log @estimate(5h)
+		- info einmal pro Boot nach dem Mount, retained publizieren @estimate(1h30m) @done(2026-10-18)
+			sys (device_name, reset_cause aus machine.reset_cause() als Text, sample_interval_ms), sensors, ds18b20 (resolution_bits, rom), tcs3448, leds, capture, pio, pwm, sd (aus Storage.capacity()).
+			Umgesetzt in health.info_body, gesendet in app.py nach Mount, Uplink und kurzem NTP-Warten. sys ohne sample_interval_ms und capture (seit Datenspec 0.4.0 im run-cfg). smux_mode als Kanalzahl (18), pwm.hz vom Default-Profil.
+		- tele etwa alle 60 s, auch außerhalb von Runs @estimate(1h30m) @done(2026-10-18)
+			sys.mem_free (gc.mem_free), sys.cpu_temp (ADC 4), sys.vsys (auf dem Pico 2 W teilt sich GP29 die Leitung mit dem WLAN-Chip, im Zweifel null), wlan (rssi, ssid oder null), mqtt, sd, buf, ntp.
+			Umgesetzt in health.Telemetry (TELE_INTERVAL_S). vsys immer null. NTP läuft jetzt in app.py mit, damit ts und tele.ntp gefüllt sind.
+		- Alerts temp_high, temp_low, humidity_high mit Hysterese, nur bei Übergängen raised/cleared @estimate(1h30m) @done(2026-10-18)
+			Felder src, val, thr, sev, ref_seq (seq des auslösenden data-Records). Schwellen in config.py prüfen: ALERT_HUMIDITY_HIGH = 0.30 wirkt sehr niedrig. Hysterese-Werte ergänzen. Welcher Sensor ist src (DHT22 oder DS18B20)?
+		- log-Modul statt print: log(lvl, module, msg, ctx) als log-Record, debug nur auf die Konsole @estimate(30m) @done(2026-10-18)
+			Umgesetzt in log.py. Sensorprobleme in app.py gehen jetzt als err-Record raus, die Erholung als log info.
+	- Phase 6: Hauptschleife und Robustheit @estimate(5h)
+		- main.py neu: Boot-Sequenz (Zähler, Storage mounten, Sensoren, WLAN, NTP, MQTT, info), dann Zyklus mit festem Intervall auf Basis der monotonen Uhr @estimate(2h)
+			Pro Zyklus: cmd prüfen, messen (wenn Run aktiv), schreiben, publizieren, tele wenn fällig, storage.uplink_status setzen, mqtt.service(), Remount versuchen.
+		- WLAN-Ausfall im Betrieb erkennen und mit Backoff neu verbinden, ohne den Mess-Takt zu blockieren @estimate(1h)
+			wifi_helper.connect blockiert bis zu WIFI_CONNECT_TIMEOUT. Prüfen, ob ein nicht-blockierender Weg nötig ist, damit kein Sample ausfällt.
+		- Hardware-Watchdog (machine.WDT) mit Timeout über dem längsten blockierenden Schritt @estimate(45m) @done(2026-10-18)
+			Umgesetzt in watchdog.py, gestartet in app.run() vor der Schleife, Timeout WATCHDOG_MS = 8000 (devices.py: 0 für Entwicklungsboards). Gefüttert zu Zyklusbeginn, nach take_cmds und in idle. Offen: auf dem Gerät prüfen, ob ein langsamer, aber erfolgreicher MQTT-Connect plus Subscribe unter 8 s bleibt.
+		- Globaler Exception-Handler: err-Record, Run sauber beenden, Storage flushen, dann machine.reset() @estimate(45m) @done(2026-10-18)
+			Zweistufig: app.shutdown (err-Record, run end mit reason error, LEDs aus, store.unmount) für Fehler in der Schleife, supervisor.py für alles, auch Boot-Fehler: Traceback, 30 s Pause mit WDT-Füttern, dann machine.reset(). Dazu Safe-Mode über BOOTSEL in der ersten Sekunde. Kein boot.py.
+		- Speicher: gc.collect pro Zyklus, mem_free über einen langen Lauf beobachten @estimate(30m)
+		- BATTERY_POWERED klären: umsetzen (lightsleep, WLAN-Powersave) oder für v1.0.0 streichen @estimate(15m)
+	- Phase 7: Tests @estimate(8h)
+		- Host-Tests: Stubs für machine, rp2, micropython, ubinascii, network, Fake-SD und Fake-MQTT @estimate(2h)
+			Kann das Gerüst aus dem Storage-Projekt mitnutzen.
+		- Jede erzeugte Zeile jedes Pico-Kinds besteht parse_record(line, forbid_extra=True) @estimate(1h)
+		- Run-Logik testen: start, stop, rejected-Fälle, Dauer abgelaufen, doppelte cmd-ID, n_data stimmt @estimate(1h)
+		- Ende-zu-Ende mit Laptop: cmd start/stop senden, alle Topics mitschneiden, mit datenspec validieren, deduplicate ohne Konflikte @estimate(1h30m)
+		- Ausfalltests auf dem Gerät: Broker aus, WLAN aus, Karte ziehen, Strom trennen; danach SD-Datei vollständig und lesbar @estimate(1h30m)
+		- Dauertest über mindestens 48 h im Workshop, danach seq-Lücken, mem_free-Verlauf und Reconnects auswerten @estimate(1h)
+			Den ticks_ms-Überlauf (12,4 Tage) im Host-Test mit manipulierter Uhr abdecken statt real abzuwarten.
+	- Phase 8: Abschluss @parallel(true) @estimate(3h)
+		- README: Hardware, Verdrahtung, Deploy, Konfiguration, Betrieb @estimate(1h)
+		- secrets_example.json auf das aktuelle Format bringen (wifi-Liste mit broker, mqtt_broker) @estimate(15m)
+		- Docstrings und Kommentare in config.py auf den Endstand bringen, ruff ohne Befunde @estimate(30m)
+		- Branch MQTT nach main mergen, Tag v1.0.0 setzen, FW_VERSION passt zum Tag @estimate(15m)
+		- Alle Geräte mit v1.0.0 flashen und je ein info-Record prüfen @estimate(30m)
+		- Firmware-Architektur und offene Grenzen für die Thesis festhalten (Zustandsautomaten, Pufferung, Zeitbasis, bekannte Einschränkungen) @estimate(1h)

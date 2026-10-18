@@ -228,7 +228,16 @@ class TestInfoProfiles:
     def test_group(self, monkeypatch):
         monkeypatch.setitem(profiles.PROFILES, "fast", profile())
         assert profiles_info() == {
-            "names": ["agc_ams", "agc_dark", "dimmed", "fast", "standard"],
+            "names": [
+                "agc_ams",
+                "agc_dark",
+                "dimmed",
+                "fast",
+                "standard",
+                "test_blue",
+                "test_dark",
+                "test_nir",
+            ],
             "default": "standard",
         }
 

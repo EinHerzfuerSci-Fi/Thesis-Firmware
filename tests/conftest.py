@@ -66,7 +66,11 @@ class _Pio(_Peripheral):
 
 
 def _install_stubs() -> None:
-    _module("micropython", const=lambda x: x)
+    _module(
+        "micropython",
+        const=lambda x: x,
+        alloc_emergency_exception_buf=lambda size: None,
+    )
     _module(
         "machine",
         ADC=_Peripheral,
@@ -74,6 +78,8 @@ def _install_stubs() -> None:
         SPI=_Peripheral,
         Pin=_Peripheral,
         mem32=_Memory(),
+        WDT=_Peripheral,
+        reset=lambda: None,
         unique_id=lambda: b"\xe6\x61\x41\x04\x03\x2b\x5a\x2c",
     )
     # The decorator must leave the program body uncalled: its names (pull,
@@ -83,6 +89,7 @@ def _install_stubs() -> None:
         asm_pio=lambda **kwargs: lambda program: program,
         PIO=_Pio,
         StateMachine=_Peripheral,
+        bootsel_button=lambda: 0,
     )
     # The vendored TCS3448 library is deployed from the wheel, not tracked;
     # drivers.tcs3448 reads two of its class constants at import time.

@@ -10,6 +10,7 @@ Wegen gleich entsteht.
 - [Version](#version)
 - [Entwicklung](#entwicklung)
 - [Produktion](#produktion)
+- [Safe-Mode und Watchdog](#safe-mode-und-watchdog)
 - [Was wo liegt](#was-wo-liegt)
 - [Offene Punkte](#offene-punkte)
 
@@ -49,7 +50,7 @@ hoch; beide stehen in `.gitignore`.
 ## Produktion
 
 Ein Image pro Commit, in das alles eingefroren ist, was das Verhalten
-bestimmt. Auf dem Dateisystem bleiben nur `main.py` (`import app`),
+bestimmt. Auf dem Dateisystem bleiben nur `main.py` (`supervisor.main()`),
 `devices.py` (nur Literale) und `secrets.json`.
 
 ### Einmal einrichten
@@ -134,6 +135,25 @@ zurück, und Paare aus `(dev, boot)` bzw. `(dev, run)` könnten sich wiederholen
 mit weiterem Code auf dem Dateisystem lehnt es ab, statt aufzuräumen: Auf
 einem Dev-Gerät sind diese Dateien die Firmware.
 
+## Safe-Mode und Watchdog
+
+`main.py` übergibt an `supervisor.main()`. Der Supervisor schaltet zuerst
+die LED-Pins auf low und wartet dann 1 s auf BOOTSEL:
+
+- **BOOTSEL in dieser Sekunde gedrückt:** `app` startet nicht, kein
+  Watchdog, REPL und `mpremote` haben ein Board, auf dem nichts läuft.
+  BOOTSEL schon beim Einstecken gedrückt startet stattdessen den
+  ROM-Bootloader; der Knopf zählt erst, wenn MicroPython läuft.
+- **Fehler beim Boot oder in der Schleife:** `app` meldet einen Fehler in
+  der Schleife als err-Record, beendet den Run mit `reason` `error` und
+  schließt die Karte. Danach gibt der Supervisor den Traceback aus und setzt
+  das Board nach 30 s zurück. Die Pause verhindert eine Reset-Schleife, die
+  den Boot-Zähler im Flash alle paar Sekunden erhöht.
+- **Watchdog:** startet mit der Schleife, Timeout `WATCHDOG_MS` (8000 ms).
+  Einmal gestartet lässt er sich nicht mehr stoppen, auch nicht mit Ctrl-C.
+  Auf einem Entwicklungsboard deshalb `WATCHDOG_MS = 0` in `devices.py`
+  setzen, sonst setzt er das Board während eines Uploads zurück.
+
 ## Was wo liegt
 
 | Datei | Im Image | Auf dem Dateisystem | In git |
@@ -141,7 +161,7 @@ einem Dev-Gerät sind diese Dateien die Firmware.
 | `pico/app.py`, `config.py`, `storage.py`, `drivers/`, `net/` | ja | nein | ja |
 | `pico/lib/` (sdcard, umqtt, rtrobot_tcs3448) | ja | nein | ja |
 | `pico/version.py` | ja | nein | nein, erzeugt |
-| `pico/main.py` | nein | ja | ja |
+| `pico/main.py` (`import supervisor`, `supervisor.main()`) | nein | ja | ja |
 | `configs/devices/<name>.py` | nein | als `/devices.py` | ja |
 | `secrets.json` | nein | ja | nein |
 
@@ -155,6 +175,7 @@ einem Dev-Gerät sind diese Dateien die Firmware.
   durch; ein Image aus `build_fw.py` ist noch nicht geflasht.
 - **Auf dem Gerät noch nicht geprüft:** Ablauf von `flash.py` mit und ohne
   `picotool`, und dass `mpremote exec` eine laufende `app` zuverlässig
-  unterbricht.
+  unterbricht. Ebenso der Safe-Mode über BOOTSEL auf dem Pico 2 W und der
+  Watchdog-Reset (`reset_cause` `WDT_RESET` im nächsten info).
 - **`version.py` wird noch nicht gelesen:** Erst `records.py` (Phase 1)
   schreibt `FW_VERSION` als `fw` in den Header.

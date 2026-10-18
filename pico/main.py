@@ -1,9 +1,12 @@
 """
-Boot entry point: hands over to app at once.
+Boot entry point: hands over to the supervisor at once.
 
 MicroPython runs main.py from the filesystem, so in a firmware build this is
-the one file outside the frozen image. Keeping it to a single import keeps
-everything that decides behaviour inside the image and its hash.
+the one file outside the frozen image. Keeping it to one import and one call
+keeps everything that decides behaviour inside the image and its hash; the
+supervisor starts app and resets the board when it fails.
 """
 
-import app
+import supervisor
+
+supervisor.main()
