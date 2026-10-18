@@ -451,11 +451,12 @@ dann angepasst.
   dieselben Rückgabewerte sieht wie der `FakeSocket` (`read` liefert `None`
   ohne Daten im nicht blockierenden Modus, wirft `ETIMEDOUT` mit Timeout);
   Broker abschalten, WLAN abschalten, Access Point neu starten.
-- **`wifi_helper.py` (außerhalb dieser Schicht):** Die Broker-Suche verwendet
-  `socket`, ohne es zu importieren (von `# noqa: F821` verdeckt), und die
-  Konstanten `MQTT_BROKER_DISCOVERY`, `MQTT_BROKER_PROBE_HOSTS` und
-  `MQTT_BROKER_PROBE_TIMEOUT` fehlen in `config.py`. Die Suche würde beim
-  ersten Aufruf abstürzen.
+- **`wifi_helper.py` (außerhalb dieser Schicht):** Die Broker-Suche hat jetzt
+  ihren `socket`-Import und die Konstanten `MQTT_BROKER_DISCOVERY`,
+  `MQTT_BROKER_PROBE_HOSTS` (13, das /28 des iPhone-Hotspots) und
+  `MQTT_BROKER_PROBE_TIMEOUT` (0,3 s) in `config.py`. Auf dem Gerät noch nicht
+  geprüft: dass der Hotspot den Laptop im Bereich .2 bis .14 vergibt und 0,3 s
+  für einen Connect im lokalen Netz reichen.
 - **`pico/lib` und `.gitignore`:** Die Regel `lib/` ignoriert alles in
   `pico/lib`; vendorte Dateien müssen mit `git add -f` aufgenommen werden.
   `rtrobot_tcs3448.py` und `LICENSE-rtrobot-tcs3448` sind bisher nicht

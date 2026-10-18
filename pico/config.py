@@ -113,6 +113,19 @@ MQTT_ENABLED = True
 # Fallback if Wi-Fi entry ommits it.
 MQTT_BROKER_DEFAULT = _secrets.get("mqtt_broker") or "192.168.0.118"
 
+# Broker discovery for a network entry whose broker is null, meant for the
+# iPhone hotspot: the laptop's address there depends on DHCP join order. With
+# discovery off such an entry falls back to MQTT_BROKER_DEFAULT.
+MQTT_BROKER_DISCOVERY = True
+
+# Hosts probed from .2 upwards. The hotspot hands out a /28, which leaves .2
+# to .14 for clients, so 13 covers it.
+MQTT_BROKER_PROBE_HOSTS = 13
+
+# Seconds a probe waits for the TCP connect. On the local link an open port
+# answers within a few ms, so this bounds a full scan to about 4 s.
+MQTT_BROKER_PROBE_TIMEOUT = 0.3
+
 MQTT_PORT = 1883
 MQTT_USER = _secrets.get("mqtt_user", "")
 MQTT_PASSWORD = _secrets.get("mqtt_password", "")
