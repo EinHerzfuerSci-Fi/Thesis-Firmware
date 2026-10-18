@@ -40,14 +40,15 @@ class TestDefaultProfile:
         assert p.pwm_hz == 10_000
         assert p.sample_interval_s == 5
 
-    def test_info_fragment(self):
+    def test_cfg(self):
         p = Profile.load()
-        assert p.info() == {
+        assert p.cfg() == {
+            "sample_interval_ms": 5000,
             "capture": {
                 "sequence": ["dark", "nir", "blue", "vis"],
                 "settle_ms": 20,
                 "on_ms": 200,
-            }
+            },
         }
 
     def test_every_capture_covers_its_exposure(self):
