@@ -91,6 +91,14 @@ ignore = [
     "S101",   # assert is expected in tests
     "D",      # no docstrings needed in tests
 ]
+"manifest.py" = [
+    "F821",   # include, module and package come from MicroPython's tooling
+    "D100",   # a manifest, not a module: its header comment says what it is
+]
+"tools/**" = [
+    "S603",   # subprocess with argument lists built here, no shell
+    "S607",   # git, make, picotool are looked up on PATH on purpose
+]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"

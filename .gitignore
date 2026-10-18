@@ -221,3 +221,4 @@ __marimo__/
 pico/secrets.json
 pico/lib/aht20_f_driver.py
 pico/devices.py
+pico/version.py
