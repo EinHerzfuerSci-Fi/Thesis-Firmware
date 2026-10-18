@@ -7,10 +7,11 @@
 # The functions and $(...) variables are provided by MicroPython's manifest
 # tooling, see docs/reference/manifest.rst in the MicroPython tree.
 
-# RPI_PICO2_W has no manifest of its own; its mpconfigboard.cmake points at
-# the Pico W one, which adds the networking bundle to the port manifest.
-# build_fw.py checks that this is still so before every build.
-include("$(PORT_DIR)/boards/RPI_PICO_W/manifest.py")
+# The upstream board manifest boards/THESIS_PICO2_W builds on: the port
+# manifest plus the networking bundle and aioble. Passing this file as
+# FROZEN_MANIFEST replaces it, so it has to be included here. build_fw.py
+# checks before every build that this is still the one the board names.
+include("$(PORT_DIR)/boards/RPI_PICO2_W/manifest.py")
 
 # Firmware. Not main.py: MicroPython runs that from the filesystem.
 module("app.py", base_path="pico")

@@ -16,7 +16,11 @@ toolchain version; the JSON records which one was used.
 Setup, once:
 
     git submodule add https://github.com/micropython/micropython vendor/micropython
-    git -C vendor/micropython checkout v1.28.0
+    git -C vendor/micropython checkout v1.29.0
+
+The board is boards/THESIS_PICO2_W in this repository: the stock Pico 2 W
+with double-precision floats, which keep the header field up at millisecond
+resolution beyond 4.5 hours of uptime.
 
 Usage: python tools/build_fw.py [--allow-dirty] [-j N]
 """
@@ -25,6 +29,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -35,7 +40,10 @@ import prepare
 REPO_ROOT = prepare.REPO_ROOT
 MICROPYTHON = REPO_ROOT / "vendor" / "micropython"
 PORT_DIR = MICROPYTHON / "ports" / "rp2"
-BOARD = "RPI_PICO2_W"
+BOARD = "THESIS_PICO2_W"
+BOARD_DIR = REPO_ROOT / "boards" / BOARD
+# The upstream board BOARD_DIR includes; its manifest and pins are used.
+BASE_BOARD = "RPI_PICO2_W"
 MANIFEST = REPO_ROOT / "manifest.py"
 OUT_DIR = REPO_ROOT / "build"
 
@@ -83,7 +91,7 @@ def micropython_tag() -> str:
     """
     Returns the MicroPython tag the submodule is checked out at.
 
-    :return: Tag name, e.g. v1.28.0
+    :return: Tag name, e.g. v1.29.0
     :rtype: str
     :raises SystemExit: If the submodule is missing or not on a tag
     """
@@ -99,15 +107,46 @@ def micropython_tag() -> str:
 
 def check_board_manifest() -> None:
     """
-    Checks that the board still uses the manifest manifest.py includes.
+    Checks that manifest.py includes the manifest the upstream board names.
 
-    :raises SystemExit: If the board's cmake file names another manifest
+    FROZEN_MANIFEST replaces the board's manifest instead of adding to it, so
+    manifest.py has to include it to keep networking and aioble. The board
+    names it in its mpconfigboard.cmake; that is read here, so a MicroPython
+    update that moves it fails the build instead of dropping modules.
+
+    :raises SystemExit: If manifest.py does not include the board's manifest
     """
-    cmake = (PORT_DIR / "boards" / BOARD / "mpconfigboard.cmake").read_text()
-    if "RPI_PICO_W/manifest.py" not in cmake:
+    cmake = (PORT_DIR / "boards" / BASE_BOARD / "mpconfigboard.cmake").read_text()
+    found = re.search(r"set\(MICROPY_FROZEN_MANIFEST\s+(\S+)\)", cmake)
+    if found is None:
+        raise SystemExit(f"boards/{BASE_BOARD}/mpconfigboard.cmake names no manifest")
+    used = (
+        found.group(1)
+        .replace("${MICROPY_BOARD_DIR}", f"$(PORT_DIR)/boards/{BASE_BOARD}")
+        .replace("${MICROPY_PORT_DIR}", "$(PORT_DIR)")
+    )
+    if f'include("{used}")' not in MANIFEST.read_text():
         raise SystemExit(
-            f"boards/{BOARD}/mpconfigboard.cmake no longer uses the RPI_PICO_W"
-            " manifest; adjust the include in manifest.py to what it uses now"
+            f"boards/{BASE_BOARD} uses {used}; manifest.py has to include that one"
+        )
+
+
+def check_float_override() -> None:
+    """
+    Checks that the port lets a board choose the float implementation.
+
+    Up to v1.28.0, mpconfigport.h set MICROPY_FLOAT_IMPL unconditionally, and
+    the board's double setting would clash with it. From v1.29.0 on it only
+    sets the default.
+
+    :raises SystemExit: If mpconfigport.h sets the float implementation
+        without an #ifndef guard
+    """
+    header = (PORT_DIR / "mpconfigport.h").read_text()
+    if "#ifndef MICROPY_FLOAT_IMPL" not in header:
+        raise SystemExit(
+            "ports/rp2/mpconfigport.h does not let the board set"
+            f" MICROPY_FLOAT_IMPL; boards/{BOARD} needs MicroPython v1.29.0 or later"
         )
 
 
@@ -166,7 +205,7 @@ def build(jobs: int) -> Path:
     env = dict(os.environ, SOURCE_DATE_EPOCH=_git("log", "-1", "--format=%ct"))
     make = ["make", f"-j{jobs}"]
     subprocess.run([*make, "-C", str(MICROPYTHON / "mpy-cross")], env=env, check=True)
-    port = [*make, "-C", str(PORT_DIR), f"BOARD={BOARD}"]
+    port = [*make, "-C", str(PORT_DIR), f"BOARD_DIR={BOARD_DIR}"]
     subprocess.run([*port, "submodules"], env=env, check=True)
     subprocess.run([*port, f"FROZEN_MANIFEST={MANIFEST}"], env=env, check=True)
     return PORT_DIR / f"build-{BOARD}" / "firmware.uf2"
@@ -197,6 +236,7 @@ def main(argv: list) -> int:
 
     tag = micropython_tag()
     check_board_manifest()
+    check_float_override()
     version = prepare.prepare()
     uf2 = build(args.jobs)
 

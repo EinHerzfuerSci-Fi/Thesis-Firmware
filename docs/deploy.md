@@ -56,13 +56,35 @@ bestimmt. Auf dem Dateisystem bleiben nur `main.py` (`import app`),
 
 ```bash
 git submodule add https://github.com/micropython/micropython vendor/micropython
-git -C vendor/micropython checkout v1.28.0
+git -C vendor/micropython checkout v1.29.0
 brew install picotool
 ```
 
 Dazu `cmake` und die ARM GNU Toolchain (`arm-none-eabi-gcc` mit newlib). Ohne
 `picotool` kopiert `flash.py` das Image auf das Laufwerk `RP2350`, kann es
 dann aber nicht zurücklesen und `--fresh` nicht ausführen.
+
+### Board
+
+Gebaut wird `boards/THESIS_PICO2_W` aus diesem Repo, nicht das Upstream-Board.
+Es bindet `RPI_PICO2_W` per include ein und ändert nur zwei Dinge:
+
+- **Double-Floats** (`MICROPY_FLOAT_IMPL_DOUBLE`). Mit einfacher Genauigkeit
+  hat `up` nur bis 16 384 s (etwa 4,5 h) Millisekunden-Auflösung, danach
+  etwa 2 ms, nach einem Tag steht `86400.12` statt `86400.123` im Record.
+  Gemessen auf einem Pico 2 W gegen das Single-Image: 10,4 KiB mehr Flash,
+  derselbe 16-Byte-Heap-Block pro float, Rechnen 12 bis 30 % langsamer,
+  `json.dumps` eines data-Records 36 % schneller. Braucht MicroPython ab
+  v1.29.0; davor setzt `mpconfigport.h` die Float-Implementierung fest, was
+  `build_fw.py` prüft.
+- **GCC 15 und mbedtls:** GCC 15 meldet in mbedtls 3.6 eine falsche
+  `-Warray-bounds` (in `aes.c` und `gcm.c`), die `-Werror` zum Abbruch macht.
+  Für diese zwei Dateien ist sie zur Warnung herabgestuft, alles andere baut
+  weiter mit `-Werror`. Die Begründung steht in `mpconfigboard.cmake`.
+
+Das Board-Manifest von `RPI_PICO2_W` muss `manifest.py` selbst einbinden,
+weil `FROZEN_MANIFEST` es ersetzt. Welches Manifest das Board nennt, liest
+`build_fw.py` vor jedem Build aus dessen `mpconfigboard.cmake`.
 
 ### Bauen
 
@@ -128,9 +150,9 @@ einem Dev-Gerät sind diese Dateien die Firmware.
 - **Lizenz von `rtrobot_tcs3448.py`:** Wheel und Dateikopf widersprechen
   sich, siehe [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). Bis RTrobot
   das klärt, gelten beide, also auch: keine kommerzielle Nutzung.
-- **Noch kein Build ausgeführt:** Das MicroPython-Submodul fehlt noch. Ob
-  `boards/RPI_PICO2_W` weiter das Manifest von `RPI_PICO_W` nutzt, prüft
-  `build_fw.py` vor jedem Build.
+- **Submodul noch nicht eingerichtet:** `vendor/micropython` fehlt im Repo.
+  Ein Build mit v1.29.0 und GCC 15.3 lief mit einem temporären Checkout
+  durch; ein Image aus `build_fw.py` ist noch nicht geflasht.
 - **Auf dem Gerät noch nicht geprüft:** Ablauf von `flash.py` mit und ohne
   `picotool`, und dass `mpremote exec` eine laufende `app` zuverlässig
   unterbricht.

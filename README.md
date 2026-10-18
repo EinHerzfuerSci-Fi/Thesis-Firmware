@@ -13,6 +13,7 @@ Firmware for the PI-Pico 2W
 | `configs/devices/` | Per-device overrides, one file per Pico, copied to `/devices.py` | as `/devices.py` |
 | `configs/secrets_example.json` | Format of `/secrets.json` | no |
 | `tools/` | Host tools: `prepare.py`, `build_fw.py`, `flash.py`, `check_devices.py` | no |
+| `boards/THESIS_PICO2_W/` | Production board: stock Pico 2 W with double floats | in the image |
 | `manifest.py` | What the production image freezes | in the image |
 | `build/` | Built images with their records, not versioned | no |
 | `tests/` | Host tests (`uv run pytest`) | no |
