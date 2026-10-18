@@ -1,3 +1,5 @@
+"""Per-device overrides for device 1, see configs/devices/example.py."""
+
 BATTERY_POWERED = False
 SAMPLE_INTERVAL = 5
 DHT22_PIN_ID = 21

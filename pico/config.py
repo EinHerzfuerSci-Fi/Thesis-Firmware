@@ -19,7 +19,13 @@ from machine import ADC, I2C, SPI, Pin, unique_id
 # Secrets: loaded from secrets.json at runtime
 # =====================================================================
 
-# For expected format see configs/secrets_example.json
+# For expected format see configs/secrets_example.json. Keys:
+#   wifi           known networks, each {ssid, password} and optionally
+#                  broker (null: discover it on the subnet), ntp, ifconfig
+#   mqtt_broker    broker for a network entry without one
+#   mqtt_password  the device's MQTT password; the user name is DEVICE_ID
+#   ntp_server     NTP server for a network entry without one
+#   device_name    display name, defaults to pie-pico-<last 8 ID digits>
 
 SECRETS_FILE = "secrets.json"
 
@@ -73,7 +79,8 @@ def _device(name: str, default):
 # Powermanagment
 # =====================================================================
 
-# Set Configuration for battery deployment
+# Battery deployment. In v1.0.0 this only switches the Wi-Fi to its power
+# save mode (WIFI_POWER_MANAGEMENT below); there is no lightsleep.
 BATTERY_POWERED = _device("BATTERY_POWERED", False)
 
 
@@ -111,8 +118,13 @@ WIFI_NETWORKS = _load_known_networks(_secrets)
 
 # Seconds to wait before giving up connection attempts.
 WIFI_CONNECT_TIMEOUT = 20
-# Seconds between connection attempts.
+# Seconds between two rounds of attempts in the loop (see net.wifi.Link),
+# doubling after every round that joins no network, up to the maximum.
 WIFI_CONNECT_RETRY_DELAY = 10
+WIFI_RECONNECT_MAX_SECONDS = 300
+# Seconds a lost link is left to the driver, which often rejoins the same
+# access point by itself, before the loop starts joining again.
+WIFI_LINK_GRACE_S = 10
 # Seconds to settle after cycling the interface between two SSIDs.
 WIFI_INTERFACE_RESET_DELAY = 1
 
@@ -441,6 +453,15 @@ SD_PIN_CS = _device("SD_PIN_CS", 13)
 # because what a given set of wires carries cleanly varies.
 SD_SPI_BAUDRATE_HZ = _device("SD_SPI_BAUDRATE_HZ", 1_000_000)
 SD_MOUNT_POINT = "/sd"
+
+# Mount retries while the card is DEGRADED, see Storage.reconnect(). The
+# delay doubles after every failed attempt, from MIN to MAX, and starts at
+# MIN again once a mount succeeds. Every attempt builds new SPI and Pin
+# objects and, without a card, waits out the driver's init timeouts, so it
+# is not tried every cycle. 300 s keeps a card that is pushed back in from
+# waiting longer than five minutes, well inside the flash buffer.
+SD_REMOUNT_MIN_SECONDS = 10
+SD_REMOUNT_MAX_SECONDS = 300
 
 # =====================================================================
 # Counters

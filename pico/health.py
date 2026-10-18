@@ -125,7 +125,7 @@ def cpu_temp(adc=None) -> float:
     Temperature of the RP2350 die, for tele.sys.cpu_temp.
 
     The sensor sits on the die, so it reads a few degrees above the air and
-    rises while the WLAN transmits; 
+    rises while the WLAN transmits.
 
     :param adc: An ADC on the temperature input; created if None
     :return: °C, rounded to 0.1

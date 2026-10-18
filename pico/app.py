@@ -10,12 +10,17 @@ for the first NTP sync, then info, retained, once per boot. tele follows
 every TELE_INTERVAL_S, inside and outside runs. What the firmware has to
 say goes through log instead of print; failures are err records.
 
+Nothing that fails at boot stays failed: every cycle the loop gives the
+Wi-Fi, the uplink and the card one short step back towards connected, each
+with its own backoff, so a missing card or network costs no sample.
+
 Importing this module boots the device; run() is the loop, started by the
 supervisor. The watchdog starts with the loop. What escapes the loop is
 reported, the run ended and the card closed before it goes on to the
 supervisor, which resets the board.
 """
 
+import gc
 import time
 
 import clock
@@ -227,24 +232,54 @@ store = Storage(on_error=reporter)
 store.mount()
 
 
-def _no_link() -> bool:
-    """link_up after a failed join: the uplink makes no attempts."""
-    return False
+def _broker_for(wlan, net: dict) -> str | None:
+    """
+    The broker on a network just joined, or None if discovery found none.
+
+    :param wlan: The connected station interface
+    :param net: The network entry joined
+    :return: Broker address, or None for MQTT_BROKER_DEFAULT
+    """
+    try:
+        return wifi.resolve_broker(wlan, net)
+    except wifi.WiFiError as e:
+        reporter("wifi", str(e), 0, None)
+        return None
 
 
-# A failed join leaves the uplink without a link: records still go to the
-# card, and no cmd can arrive until the next boot.
-wlan = None
+def _joined(wlan, net: dict) -> None:
+    """
+    on_join of the link: points the uplink and NTP at the new network.
+
+    The broker discovery can take seconds, so the watchdog is fed after
+    it. The uplink then skips its backoff, which may have grown to minutes
+    during the outage.
+
+    :param wlan: The connected station interface
+    :param net: The network entry joined
+    :return: None
+    """
+    broker = _broker_for(wlan, net) or config.MQTT_BROKER_DEFAULT
+    watchdog.feed()
+    ntp.set_server(config.ntp_server_for(net))
+    uplink.set_broker(broker)
+    uplink.retry()
+
+
+# A failed join leaves records going to the card only; the link keeps
+# trying in the loop and, once it joins, brings up the uplink and NTP.
+wlan = wifi.interface()
+net: dict | None = None
+broker: str | None = None
 wifi_failure: str | None = None
 try:
-    wlan, net = wifi.connect()
-    broker = wifi.resolve_broker(wlan, net)
-    link_up = wlan.isconnected
+    wlan, net = wifi.connect(wlan=wlan)
+    broker = _broker_for(wlan, net)
     ntp.set_server(config.ntp_server_for(net))
 except wifi.WiFiError as e:
     wifi_failure = str(e)
-    broker = None
-    link_up = _no_link
+link = wifi.Link(wlan, net, on_join=_joined, on_error=reporter)
+link_up = link.up
 uplink = MQTT_Handler(broker=broker, on_error=reporter, link_up=link_up)
 reporter.attach(store, uplink)
 
@@ -356,10 +391,17 @@ alarms = Alarms()
 
 def take_cmds() -> None:
     """
-    Keeps the uplink alive and acts on every cmd received since last time.
+    Keeps the links alive and acts on every cmd received since last time.
+
+    Wi-Fi first, so a join in this cycle lets the uplink connect in the
+    same one; the card's remount is tried here too, before the cycle's
+    records are written.
 
     :return: None
     """
+    link.service()
+    store.reconnect()
+    watchdog.feed()
     uplink.reconnect()
     uplink.service()
     store.uplink_status = uplink.connected
@@ -483,6 +525,9 @@ def run() -> None:
             emit(control.tick())
             if telemetry.due():
                 emit([records.build(K_TELE, telemetry.body())])
+            # Collected while nothing is timed, so a collection never lands
+            # inside a capture; the wait below absorbs the few ms it takes.
+            gc.collect()
             idle(interval_ms - _ticks_diff(_ticks_ms(), began))
     except BaseException as e:
         shutdown(e)

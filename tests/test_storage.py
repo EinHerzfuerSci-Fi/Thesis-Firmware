@@ -295,6 +295,92 @@ def test_remount_after_degrade_replays_buffer(store, card):
     assert line in log_lines(card)
 
 
+def test_reconnect_waits_out_the_backoff_and_doubles_it(store, card, ticks):
+    card.fail_mount = ENODEV
+    store.mount()
+    assert store.state == DEGRADED
+    assert card.mount_calls == 1
+
+    ticks.advance(9_999)
+    assert store.reconnect() is False
+    assert card.mount_calls == 1  # not due yet
+
+    ticks.advance(1)
+    assert store.reconnect() is False
+    assert card.mount_calls == 2  # first retry after 10 s
+
+    ticks.advance(19_999)
+    store.reconnect()
+    assert card.mount_calls == 2  # the next one after 20 s
+    ticks.advance(1)
+    store.reconnect()
+    assert card.mount_calls == 3
+
+
+def test_reconnect_delay_is_capped(store, card, ticks):
+    card.fail_mount = ENODEV
+    store.mount()
+    for _ in range(10):
+        ticks.advance(300_000)
+        store.reconnect()
+    calls = card.mount_calls
+    ticks.advance(299_999)
+    store.reconnect()
+    assert card.mount_calls == calls
+    ticks.advance(1)
+    store.reconnect()
+    assert card.mount_calls == calls + 1
+
+
+def test_reconnect_brings_the_card_back_and_replays(store, card, sink, ticks):
+    card.fail_mount = ENODEV
+    store.mount()
+    line = store.write_record({"k": "data", "seq": 0})
+    card.fail_mount = None  # card pushed back in
+    ticks.advance(10_000)
+    assert store.reconnect() is True
+    assert store.state_name == "CONNECTED"
+    assert line in log_lines(card)
+    # A card that stayed out across attempts was reported once.
+    assert sink.reasons.count("mounting") == 1
+
+
+def test_reconnect_after_a_new_outage_starts_at_the_shortest_delay(
+    store, card, ticks
+):
+    card.fail_mount = ENODEV
+    store.mount()
+    for _ in range(4):  # backoff up to 160 s
+        ticks.advance(300_000)
+        store.reconnect()
+    card.fail_mount = None
+    ticks.advance(300_000)
+    assert store.reconnect() is True
+
+    store._log_file = FailingFile(store._log_file, fail_write=EIO)
+    store.write_record({"k": "data", "seq": 1})
+    assert store.state == DEGRADED
+    calls = card.mount_calls
+    ticks.advance(10_000)
+    store.reconnect()
+    assert card.mount_calls == calls + 1
+
+
+def test_reconnect_leaves_a_deliberate_unmount_alone(store, card, ticks):
+    store.mount()
+    store.unmount()
+    ticks.advance(1_000_000)
+    assert store.reconnect() is False
+    assert store.state == DISCONNECTED
+    assert card.mount_calls == 1
+
+
+def test_reconnect_when_connected_does_nothing(store, card):
+    store.mount()
+    assert store.reconnect() is True
+    assert card.mount_calls == 1
+
+
 # ---------------------------------------------------------------------
 # Bounded, ordered buffer
 # ---------------------------------------------------------------------

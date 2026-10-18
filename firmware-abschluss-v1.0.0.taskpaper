@@ -79,16 +79,20 @@ Firmware: Thesis-Firmware v1.0.0 fertigstellen (Datenspec v0.3.0) @parallel(fals
 		- log-Modul statt print: log(lvl, module, msg, ctx) als log-Record, debug nur auf die Konsole @estimate(30m) @done(2026-10-18)
 			Umgesetzt in log.py. Sensorprobleme in app.py gehen jetzt als err-Record raus, die Erholung als log info.
 	- Phase 6: Hauptschleife und Robustheit @estimate(5h)
-		- main.py neu: Boot-Sequenz (Zähler, Storage mounten, Sensoren, WLAN, NTP, MQTT, info), dann Zyklus mit festem Intervall auf Basis der monotonen Uhr @estimate(2h)
+		- main.py neu: Boot-Sequenz (Zähler, Storage mounten, Sensoren, WLAN, NTP, MQTT, info), dann Zyklus mit festem Intervall auf Basis der monotonen Uhr @estimate(2h) @done(2026-10-18)
 			Pro Zyklus: cmd prüfen, messen (wenn Run aktiv), schreiben, publizieren, tele wenn fällig, storage.uplink_status setzen, mqtt.service(), Remount versuchen.
-		- WLAN-Ausfall im Betrieb erkennen und mit Backoff neu verbinden, ohne den Mess-Takt zu blockieren @estimate(1h)
+			Umgesetzt in app.py (main.py ist nur noch import app). Remount: Storage.reconnect() in take_cmds, im Zustand DEGRADED mit Backoff SD_REMOUNT_MIN_SECONDS (10 s) bis SD_REMOUNT_MAX_SECONDS (300 s); ein bewusstes unmount wird nicht wieder gemountet.
+		- WLAN-Ausfall im Betrieb erkennen und mit Backoff neu verbinden, ohne den Mess-Takt zu blockieren @estimate(1h) @done(2026-10-18)
 			wifi_helper.connect blockiert bis zu WIFI_CONNECT_TIMEOUT. Prüfen, ob ein nicht-blockierender Weg nötig ist, damit kein Sample ausfällt.
+			Umgesetzt als net.wifi.Link, ein Schritt pro Zyklus ohne sleep: WIFI_LINK_GRACE_S (10 s) für den Treiber, dann Runden über alle Netze (zuletzt genutztes zuerst, ohne Scan), Backoff WIFI_CONNECT_RETRY_DELAY bis WIFI_RECONNECT_MAX_SECONDS. Greift auch, wenn der Join beim Boot scheitert. Nach dem Join: Broker neu auflösen, NTP-Server setzen, MQTT-Backoff überspringen. Ein err pro Ausfall. Offen: auf dem Gerät prüfen, dass wlan.connect() bei CYW43 nicht blockiert und die Broker-Suche (bis ca. 4 s) mit MQTT-Connect unter WATCHDOG_MS bleibt.
 		- Hardware-Watchdog (machine.WDT) mit Timeout über dem längsten blockierenden Schritt @estimate(45m) @done(2026-10-18)
 			Umgesetzt in watchdog.py, gestartet in app.run() vor der Schleife, Timeout WATCHDOG_MS = 8000 (devices.py: 0 für Entwicklungsboards). Gefüttert zu Zyklusbeginn, nach take_cmds und in idle. Offen: auf dem Gerät prüfen, ob ein langsamer, aber erfolgreicher MQTT-Connect plus Subscribe unter 8 s bleibt.
 		- Globaler Exception-Handler: err-Record, Run sauber beenden, Storage flushen, dann machine.reset() @estimate(45m) @done(2026-10-18)
 			Zweistufig: app.shutdown (err-Record, run end mit reason error, LEDs aus, store.unmount) für Fehler in der Schleife, supervisor.py für alles, auch Boot-Fehler: Traceback, 30 s Pause mit WDT-Füttern, dann machine.reset(). Dazu Safe-Mode über BOOTSEL in der ersten Sekunde. Kein boot.py.
-		- Speicher: gc.collect pro Zyklus, mem_free über einen langen Lauf beobachten @estimate(30m)
-		- BATTERY_POWERED klären: umsetzen (lightsleep, WLAN-Powersave) oder für v1.0.0 streichen @estimate(15m)
+		- Speicher: gc.collect pro Zyklus, mem_free über einen langen Lauf beobachten @estimate(30m) @done(2026-10-18)
+			gc.collect am Ende jedes Zyklus vor der Wartezeit, nie mitten in einer Capture. Den mem_free-Verlauf wertet der Dauertest in Phase 7 aus.
+		- BATTERY_POWERED klären: umsetzen (lightsleep, WLAN-Powersave) oder für v1.0.0 streichen @estimate(15m) @cancelled(2026-10-18)
+			Für v1.0.0 out of scope. Der Schalter bleibt und wählt nur den WLAN-Powersave; lightsleep gibt es nicht.
 	- Phase 7: Tests @estimate(8h)
 		- Host-Tests: Stubs für machine, rp2, micropython, ubinascii, network, Fake-SD und Fake-MQTT @estimate(2h)
 			Kann das Gerüst aus dem Storage-Projekt mitnutzen.
@@ -100,8 +104,10 @@ Firmware: Thesis-Firmware v1.0.0 fertigstellen (Datenspec v0.3.0) @parallel(fals
 			Den ticks_ms-Überlauf (12,4 Tage) im Host-Test mit manipulierter Uhr abdecken statt real abzuwarten.
 	- Phase 8: Abschluss @parallel(true) @estimate(3h)
 		- README: Hardware, Verdrahtung, Deploy, Konfiguration, Betrieb @estimate(1h)
-		- secrets_example.json auf das aktuelle Format bringen (wifi-Liste mit broker, mqtt_broker) @estimate(15m)
+		- secrets_example.json auf das aktuelle Format bringen (wifi-Liste mit broker, mqtt_broker) @estimate(15m) @done(2026-10-18)
+			Mit ntp und ntp_server; die Schlüssel sind in config.py bei SECRETS_FILE beschrieben.
 		- Docstrings und Kommentare in config.py auf den Endstand bringen, ruff ohne Befunde @estimate(30m)
+			ruff ohne Befunde seit 2026-10-18 (per-file-ignore für die PIO-Namen in drivers/leds.py, Submodul ausgeschlossen). config.py-Durchsicht offen.
 		- Branch MQTT nach main mergen, Tag v1.0.0 setzen, FW_VERSION passt zum Tag @estimate(15m)
 		- Alle Geräte mit v1.0.0 flashen und je ein info-Record prüfen @estimate(30m)
 		- Firmware-Architektur und offene Grenzen für die Thesis festhalten (Zustandsautomaten, Pufferung, Zeitbasis, bekannte Einschränkungen) @estimate(1h)

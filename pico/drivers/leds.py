@@ -18,8 +18,9 @@ Per capture a lit channel takes three words from its FIFO:
 
 After the settle phase the state machine raises its IRQ, the cue to start
 the integration. After the hold phase the pin is driven low, whatever the
-level bit said, and the state machine blocks on the next word, so off is the resting state in hardware: a Python
-crash mid-pulse cannot leave a LED on. A dark capture sends nothing.
+level bit said, and the state machine blocks on the next word, so off is
+the resting state in hardware: a Python crash mid-pulse cannot leave a LED
+on. A dark capture sends nothing.
 
 Wiring: the configured pins carry a logic level to the LED stages. The pads
 are switched to their 12 mA drive, the most a RP2350 GPIO delivers.

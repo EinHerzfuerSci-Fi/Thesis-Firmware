@@ -107,9 +107,25 @@ def _install_stubs() -> None:
     # drivers.sd subclasses sdcard.SDCard at import time.
     _module("sdcard", SDCard=_Peripheral)
     # drivers.ds18b20 catches onewire.OneWireError, so it has to be a class.
-    _module("onewire", OneWire=_Peripheral, OneWireError=type("OneWireError", (Exception,), {}))
+    _module(
+        "onewire",
+        OneWire=_Peripheral,
+        OneWireError=type("OneWireError", (Exception,), {}),
+    )
     _module("ds18x20", DS18X20=_Peripheral)
     _module("dht", DHT22=_Peripheral)
+    # net.wifi reads the status constants; the tests bring their own WLAN.
+    _module(
+        "network",
+        STA_IF=0,
+        STAT_IDLE=0,
+        STAT_CONNECTING=1,
+        STAT_GOT_IP=3,
+        STAT_CONNECT_FAIL=-1,
+        STAT_NO_AP_FOUND=-2,
+        STAT_WRONG_PASSWORD=-3,
+        WLAN=_Peripheral,
+    )
 
 
 class FakeTicks:

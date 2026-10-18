@@ -27,6 +27,8 @@ from config import (
     LOG_FLASH_BUFFER_PATHS,
     LOG_ROTATE_BYTES,
     SD_MOUNT_POINT,
+    SD_REMOUNT_MAX_SECONDS,
+    SD_REMOUNT_MIN_SECONDS,
     flush_policy,
 )
 from datenspec_const import STATE_CONNECTED, STATE_DEGRADED, STATE_DISCONNECTED
@@ -41,6 +43,7 @@ if TYPE_CHECKING:
 
 # MicroPython-only; CPython's typeshed, which mypy reads for time, lacks them.
 _ticks_ms = time.ticks_ms  # type: ignore[attr-defined]
+_ticks_add = time.ticks_add  # type: ignore[attr-defined]
 _ticks_diff = time.ticks_diff  # type: ignore[attr-defined]
 
 _ENOENT: int = const(2)
@@ -225,6 +228,11 @@ class Storage:
         self._last_flush_ms: int = _ticks_ms()
         self._last_err: str | None = None
 
+        # Mount backoff while DEGRADED, on ticks: the longest delay is 300 s,
+        # far inside the 6.2 days that ticks_diff compares correctly.
+        self._remount_delay_s: int = SD_REMOUNT_MIN_SECONDS
+        self._next_mount_ms: int = _ticks_ms()
+
     # Class Lifecycle functions
     def __enter__(self):
         """Mounts; a failed mount still enters, in DEGRADED."""
@@ -372,7 +380,11 @@ class Storage:
         :param error_code: what error code was returned
         :return: None
         """
+        if self._state != DEGRADED:
+            # A fresh outage: the first retry comes after the shortest delay.
+            self._remount_delay_s = SD_REMOUNT_MIN_SECONDS
         self._state = DEGRADED
+        self._schedule_remount()
 
         if self._log_file is not None:
             try:
@@ -387,6 +399,11 @@ class Storage:
         self._card = None
 
         self._report_error(reason, error_code)
+
+    def _schedule_remount(self) -> None:
+        """Arms the mount backoff and doubles the delay for the attempt after."""
+        self._next_mount_ms = _ticks_add(_ticks_ms(), self._remount_delay_s * 1000)
+        self._remount_delay_s = min(self._remount_delay_s * 2, SD_REMOUNT_MAX_SECONDS)
 
     def _flush_if_due(self) -> bool:
         """Flushes the log file if it is due to be flushed.
@@ -1179,6 +1196,28 @@ class Storage:
             self._report_error(reason, code)
 
         return clean_close
+
+    def reconnect(self) -> bool:
+        """
+        Tries mount() again while DEGRADED, once the backoff has run out.
+
+        Call this once per cycle. Does nothing while CONNECTED, and nothing
+        while DISCONNECTED either: that state is an unmount on purpose, and
+        only mount() ends it. A failed attempt degrades again, which arms
+        the next one at twice the delay; the error it hits is reported only
+        if it differs from the last, so a card that stays out costs one err
+        record, not one per attempt.
+
+        :return: True if CONNECTED afterwards
+        :rtype: bool
+        """
+        if self._state == CONNECTED:
+            return True
+        if self._state != DEGRADED:
+            return False
+        if _ticks_diff(self._next_mount_ms, _ticks_ms()) > 0:
+            return False
+        return self.mount()
 
     def remount(self) -> bool:
         """

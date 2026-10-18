@@ -6,9 +6,9 @@ IRQ, start the sensor, wait out its exposure, read, and wait for the LEDs
 to switch off before the next one. The result is the tcs3448 list of a data
 record. The gain of each capture comes from the profile's gain control (see
 gain.py), which sees every capture of the cycle in turn, the dark one first
-when it predicts from it. Any failure along the way cuts the LEDs and gives None, which the
-record carries as the sensor not responding; a half cycle would pass as a
-measurement in the analysis.
+when it predicts from it. Any failure along the way cuts the LEDs and gives
+None, which the record carries as the sensor not responding; a half cycle
+would pass as a measurement in the analysis.
 """
 
 import time
@@ -30,8 +30,8 @@ from datenspec_const import (
     ILL_DARK,
 )
 from drivers.leds import Leds
-from run_profile import Profile
 from drivers.tcs3448 import TCS3448
+from run_profile import Profile
 
 # MicroPython-only; CPython's typeshed, which mypy reads for time, lacks them.
 _ticks_ms = time.ticks_ms  # type: ignore[attr-defined]
