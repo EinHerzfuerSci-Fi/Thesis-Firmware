@@ -299,6 +299,16 @@ SD_SPI_BAUDRATE_HZ = _device("SD_SPI_BAUDRATE_HZ", 1_000_000)
 SD_MOUNT_POINT = "/sd"
 
 # =====================================================================
+# Counters
+# =====================================================================
+
+# Boot and run counters on the Pico's internal LittleFS, one decimal number
+# per file. Not .py or .mpy: tools/flash.py deletes those as stale code and
+# keeps everything else, and a file named boot.py would even be executed.
+BOOT_COUNTER_PATH = "/boot.cnt"
+RUN_COUNTER_PATH = "/run.cnt"
+
+# =====================================================================
 # Data Logging
 # =====================================================================
 
