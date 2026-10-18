@@ -6,7 +6,7 @@ authors = [
     {name = "Julius Tim Welscheit",email = "juliustim@proton.me"}
 ]
 readme = "README.md"
-license = "MIT"
+license = "GPL-3.0-or-later"
 license-files = [
     "LICENSE",
     "pico/lib/LICENSE-micropython-lib",
@@ -56,8 +56,9 @@ per-file-target-version = { "pico/**" = "py312" }
 # Vendored third-party code. Excluded so a --fix or a formatter run cannot
 # modify it: pico/lib/sdcard.py is distributed under upstream's MIT licence
 # with a header stating it is unmodified, and that claim has to stay true.
-# pico/lib/rtrobot_tcs3448.py is GPL and carries one marked modification; a
-# reformat would add unmarked ones, which its licence does not allow.
+# pico/lib/rtrobot_tcs3448.py (GPL-3.0-or-later per its wheel, with further
+# terms in its header, see THIRD_PARTY_NOTICES.md) carries one marked
+# modification; a reformat would add unmarked ones, which its terms forbid.
 extend-exclude = ["pico/lib"]
 
 [tool.ruff.lint]

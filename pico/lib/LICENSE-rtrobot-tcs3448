@@ -1,5 +1,5 @@
 rtrobot_tcs3448.py is vendored from the RTrobot_TCS3448 wheel
-(rtrobot_tcs3448-0.1-py3-none-any.whl, kept in rtrobot/), declared as
+(rtrobot_tcs3448-0.1-py3-none-any.whl, kept in vendor/), declared as
 GPL-3.0-or-later, with the additional terms reproduced below from the file
 header. The single modification made to it is marked in the file itself.
 
@@ -25,6 +25,7 @@ header. The single modification made to it is marked in the file itself.
   liable for any direct, indirect, incidental, special, exemplary, or
   consequential damages arising in any way out of the use of this software.
 
-Note that these terms are not the MIT licence the rest of this repository
-carries, and that GPL-3.0-or-later is not compatible with distributing the
-combined work under MIT alone.
+The second condition, no commercial use, is a further restriction that
+GPLv3 section 7 does not permit; the others correspond to additional terms it
+does permit. How this project handles that is set out in
+THIRD_PARTY_NOTICES.md in the repository root.

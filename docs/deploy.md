@@ -78,7 +78,10 @@ Commit-Zeit, das Build-Datum im Banner kommt also aus git.
 
 Ergebnis in `build/`: `firmware-<version>.uf2` und daneben
 `firmware-<version>.uf2.json` mit SHA256, MicroPython-Tag, Commit und
-Compiler-Version.
+Compiler-Version sowie `firmware-<version>.NOTICES.txt` mit allen
+Lizenzhinweisen. Eingefrorener Bytecode enthält keine Dateiköpfe, deshalb muss
+die NOTICES-Datei jedes weitergegebene Image begleiten, zusammen mit dem
+Angebot des Quellcodes (das Repo zum Commit aus der `.json`).
 
 ### Flashen
 
@@ -122,9 +125,9 @@ einem Dev-Gerät sind diese Dateien die Firmware.
 
 ## Offene Punkte
 
-- **`rtrobot_tcs3448.py`:** Solange die Datei nicht versioniert ist, baut
-  `build_fw.py` nicht. Ob der GPL-Treiber in dieses MIT-Repo darf, ist zu
-  entscheiden.
+- **Lizenz von `rtrobot_tcs3448.py`:** Wheel und Dateikopf widersprechen
+  sich, siehe [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). Bis RTrobot
+  das klärt, gelten beide, also auch: keine kommerzielle Nutzung.
 - **Noch kein Build ausgeführt:** Das MicroPython-Submodul fehlt noch. Ob
   `boards/RPI_PICO2_W` weiter das Manifest von `RPI_PICO_W` nutzt, prüft
   `build_fw.py` vor jedem Build.
