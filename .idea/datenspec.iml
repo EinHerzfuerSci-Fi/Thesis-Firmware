@@ -3,6 +3,7 @@
   <component name="NewModuleRootManager">
     <content url="file://$MODULE_DIR$/Thesis-Datenspec">
       <sourceFolder url="file://$MODULE_DIR$/Thesis-Datenspec/src" isTestSource="false" />
+      <excludeFolder url="file://$MODULE_DIR$/Thesis-Datenspec/.venv" />
     </content>
     <orderEntry type="sourceFolder" forTests="false" />
   </component>

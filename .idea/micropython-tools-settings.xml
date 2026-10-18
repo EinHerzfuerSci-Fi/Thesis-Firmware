@@ -3,7 +3,7 @@
   <component name="MicroPythonTools">
     <option name="activeWebReplPresetId" value="bdfa4754-9365-49cb-b7b3-62768b758a05" />
     <option name="pluginEnabled" value="true" />
-    <option name="portName" value="/dev/cu.usbmodem1101" />
+    <option name="portName" value="/dev/cu.usbmodem22401" />
     <option name="webReplPresets">
       <map>
         <entry key="bdfa4754-9365-49cb-b7b3-62768b758a05" value="{&quot;id&quot;:&quot;bdfa4754-9365-49cb-b7b3-62768b758a05&quot;,&quot;name&quot;:&quot;Default&quot;}" />
