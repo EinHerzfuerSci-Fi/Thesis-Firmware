@@ -283,6 +283,40 @@ TCS3448_ALS_GAIN = 5
 TCS3448_SMUX_MODE = 3
 
 # =====================================================================
+# Time (NTP)
+# =====================================================================
+
+# NTP server for ts: the Mac that also runs the broker, where chrony (in
+# OrbStack) serves the LAN at stratum 2. An IP address, so asking it never
+# blocks on DNS. "ntp_server" in secrets.json or "ntp" in a network entry
+# overrides it.
+NTP_SERVER_DEFAULT = _secrets.get("ntp_server") or "192.168.0.118"
+
+
+def ntp_server_for(net: dict) -> str:
+    """
+    Returns the NTP server configured for a given network entry.
+
+    :param net: Network dictionary as returned by the Wi-Fi connection helper
+    :return: NTP server, host or IP
+    :rtype: str
+    """
+    return net.get("ntp") or NTP_SERVER_DEFAULT
+
+
+# A reply has to be read within this many ms of the request. The device's
+# half of the round trip is the uncertainty of the sync, and ts needs the
+# second: 250 ms bounds the error to 125 ms. On the LAN it takes about 35 ms.
+NTP_MAX_RTT_MS = 250
+# Without a reply by then the attempt has failed.
+NTP_TIMEOUT_MS = 1000
+# Between two syncs. The Pico's crystal drifts by tens of ppm, a few seconds
+# a day at most; an hour keeps that around 0.1 s, and last_corr shows it.
+NTP_RESYNC_S = 3600
+# After a failed attempt, also before the first sync.
+NTP_RETRY_S = 30
+
+# =====================================================================
 # SD-Card
 # =====================================================================
 
