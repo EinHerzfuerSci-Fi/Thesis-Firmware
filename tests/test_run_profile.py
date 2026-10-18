@@ -85,20 +85,18 @@ class TestLoading:
         assert p.captures[1].settle_ms == 20
         assert p.captures[1].on_ms == 200
 
-    def test_capture_overrides_the_profile_timing(self):
-        p = Profile.from_dict(
-            profile(
-                settle_ms=30,
-                captures=[
-                    capture("dark"),
-                    capture("nir", settle_ms=50, on_ms=300),
-                ],
-            )
-        )
-        assert (p.captures[0].settle_ms, p.captures[0].on_ms) == (30, 200)
-        assert (p.captures[1].settle_ms, p.captures[1].on_ms) == (50, 300)
-        assert p.captures[1].pulse_ms == 350
+    def test_profile_timing_applies_to_every_capture(self):
+        p = Profile.from_dict(profile(settle_ms=30, on_ms=300))
+        for c in p.captures:
+            assert (c.settle_ms, c.on_ms, c.pulse_ms) == (30, 300, 330)
+        assert p.captures[0].lit == []
         assert p.captures[1].lit == ["nir"]
+
+    @pytest.mark.parametrize("key", ["settle_ms", "on_ms"])
+    def test_capture_timing_is_refused(self, key):
+        data = profile(captures=[capture("dark"), capture("nir", **{key: 300})])
+        with pytest.raises(ProfileError, match="once for the whole profile"):
+            Profile.from_dict(data)
 
 
 class TestRules:
@@ -161,11 +159,11 @@ class TestRules:
                 "gain is required",
             ),
             (
-                profile(captures=[capture("dark"), capture("nir", on_ms=100)]),
+                profile(on_ms=100),
                 "shorter than the exposure",
             ),
             (
-                profile(captures=[capture("dark"), capture("vis", on_ms=1000)]),
+                profile(on_ms=1000, captures=[capture("dark"), capture("vis")]),
                 "vis on for 1020 ms",
             ),
             (
@@ -177,7 +175,8 @@ class TestRules:
             (
                 profile(
                     sample_interval_s=1,
-                    captures=[capture("dark")] + [capture("nir", on_ms=300)] * 4,
+                    on_ms=300,
+                    captures=[capture("dark")] + [capture("nir")] * 4,
                 ),
                 "longer than the 1 s",
             ),

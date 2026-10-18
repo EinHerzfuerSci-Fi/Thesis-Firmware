@@ -67,14 +67,16 @@ Messparameter liegen deshalb als JSON neben `secrets.json` auf dem Gerät; das
     {"ill": "dark", "led": {"nir": 0.0, "blue": 0.0, "vis": 0.0},
      "gain": 5, "atime": 29, "astep": 599},
     {"ill": "nir",  "led": {"nir": 1.0, "blue": 0.0, "vis": 0.0},
-     "gain": 5, "atime": 29, "astep": 599, "settle_ms": 50}
+     "gain": 5, "atime": 29, "astep": 599}
   ]
 }
 ```
 
 Pro Capture: die Beleuchtung `ill`, der Duty-Setpoint je LED, Gain-Index und
-die Integrationsregister des Sensors. `settle_ms` und `on_ms` sind pro Capture
-optional und fallen auf die Profilwerte zurück, diese auf `config.py`.
+die Integrationsregister des Sensors. `settle_ms` und `on_ms` gelten für alle
+Captures des Profils und fallen auf `config.py` zurück. Der Info-Record der
+Datenspezifikation kennt je einen Wert davon; eine Überschreibung pro Capture
+wäre darin nicht sichtbar, deshalb lehnt der Loader sie ab.
 
 Beim Laden wird geprüft, sonst gibt es einen `ProfileError` und keinen Run:
 
@@ -86,11 +88,8 @@ Beim Laden wird geprüft, sonst gibt es einen `ProfileError` und keinen Run:
 - Pulslänge (Einschwingen plus Halten) je LED unter `LED_MAX_ON_MS`,
 - mittlerer Duty je LED über das Abtastintervall unter `LED_MAX_MEAN_DUTY`,
   für die 3 W LED 20 %, was ein nackter Star ohne Kühlkörper verträgt,
-- alle Captures zusammen kürzer als das Abtastintervall.
-
-Der Info-Record kennt nur ein `settle_ms` und ein `on_ms`; `Profile.info()`
-meldet die Profilwerte, eine Überschreibung pro Capture ist dort nicht
-darstellbar.
+- alle Captures zusammen kürzer als das Abtastintervall,
+- kein `settle_ms` oder `on_ms` in einem einzelnen Capture.
 
 ## Zyklus `capture.py`
 

@@ -15,14 +15,16 @@ secrets. A profile looks like this:
         {"ill": "dark", "led": {"nir": 0, "blue": 0, "vis": 0},
          "gain": 5, "atime": 29, "astep": 599},
         {"ill": "nir", "led": {"nir": 1.0, "blue": 0, "vis": 0},
-         "gain": 5, "atime": 29, "astep": 599, "settle_ms": 50}
+         "gain": 5, "atime": 29, "astep": 599}
       ]
     }
 
 Every capture names its illumination, the duty cycle setpoint per LED, and
-the sensor's gain index and integration registers. settle_ms and on_ms are
-optional per capture and default to the profile's, which default to the
-config's. pwm_hz and sample_interval_s default to the config's as well.
+the sensor's gain index and integration registers. settle_ms and on_ms hold
+for every capture of the profile: the data spec's info record reports one
+value of each, so a per-capture override could not be told apart from it
+and is refused. The timing, pwm_hz and sample_interval_s default to the
+config's.
 
 Loading validates the profile the way the spec and the hardware limits
 demand, and refuses it with a ProfileError rather than let a run start with
@@ -119,9 +121,9 @@ class Capture:
     :type atime: int
     :ivar astep: ASTEP register value
     :type astep: int
-    :ivar settle_ms: LED on time before the integration starts
+    :ivar settle_ms: LED on time before the integration starts, the profile's
     :type settle_ms: int
-    :ivar on_ms: LED on time after the integration starts
+    :ivar on_ms: LED on time after the integration starts, the profile's
     :type on_ms: int
     """
 
@@ -196,9 +198,9 @@ class Profile:
     :type sample_interval_s: int
     :ivar pwm_hz: LED PWM frequency
     :type pwm_hz: int
-    :ivar settle_ms: Default settle time of the captures
+    :ivar settle_ms: Settle time of every capture
     :type settle_ms: int
-    :ivar on_ms: Default on time of the captures
+    :ivar on_ms: On time of every capture
     :type on_ms: int
     :ivar captures: Captures in acquisition order
     :type captures: list
@@ -219,8 +221,8 @@ class Profile:
         :param name: Profile name
         :param sample_interval_s: Seconds between cycles
         :param pwm_hz: LED PWM frequency
-        :param settle_ms: Default settle time
-        :param on_ms: Default on time
+        :param settle_ms: Settle time of every capture
+        :param on_ms: On time of every capture
         :param captures: Capture objects in acquisition order
         :return: None
         """
@@ -344,8 +346,8 @@ class Profile:
         """
         The capture field of the info record.
 
-        The record has one settle_ms and one on_ms; they are the profile's
-        defaults, a per-capture override is not representable there.
+        The record has one settle_ms and one on_ms, which is why the profile
+        allows no other.
 
         :return: Fragment for the info record
         :rtype: dict
@@ -385,8 +387,8 @@ def _capture(raw: dict, index: int, settle_ms: int, on_ms: int) -> Capture:
 
     :param raw: Its JSON object
     :param index: Position in the list, for the error message
-    :param settle_ms: Profile default
-    :param on_ms: Profile default
+    :param settle_ms: The profile's settle time
+    :param on_ms: The profile's on time
     :return: The capture
     :rtype: Capture
     :raises ProfileError: If anything is missing, mistyped or unsafe
@@ -420,14 +422,16 @@ def _capture(raw: dict, index: int, settle_ms: int, on_ms: int) -> Capture:
     gain = _required_int(raw, "gain", where, 0, _GAIN_MAX)
     atime = _required_int(raw, "atime", where, 0, _ATIME_MAX)
     astep = _required_int(raw, "astep", where, 0, _ASTEP_MAX)
-    settle = _int(raw, "settle_ms", settle_ms, 1)
-    on = _int(raw, "on_ms", on_ms, 1)
-
-    capture = Capture(ill, led, gain, atime, astep, settle, on)
-    needed = capture.exposure_ms + EXPOSURE_MARGIN_MS
-    if on < needed:
+    if "settle_ms" in raw or "on_ms" in raw:
         raise ProfileError(
-            f"{where}: on_ms {on} is shorter than the exposure of "
+            f"{where}: settle_ms and on_ms are set once for the whole profile"
+        )
+
+    capture = Capture(ill, led, gain, atime, astep, settle_ms, on_ms)
+    needed = capture.exposure_ms + EXPOSURE_MARGIN_MS
+    if on_ms < needed:
+        raise ProfileError(
+            f"{where}: on_ms {on_ms} is shorter than the exposure of "
             f"{capture.exposure_ms:.1f} ms plus {EXPOSURE_MARGIN_MS} ms margin"
         )
     return capture
