@@ -114,6 +114,7 @@ def ticks():
 _install_stubs()
 _install_ticks()
 
-for path in (PICO_DIR, DATENSPEC_PICO_DIR):
+# pico/lib is on sys.path on the Pico too; umqtt.simple is imported from there.
+for path in (PICO_DIR / "lib", PICO_DIR, DATENSPEC_PICO_DIR):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))

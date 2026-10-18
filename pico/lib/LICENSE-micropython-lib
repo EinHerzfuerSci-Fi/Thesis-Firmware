@@ -1,5 +1,5 @@
-The following file in this directory is vendored from micropython-lib and is
-distributed under the license reproduced below:
+The following files in this directory are vendored from micropython-lib and
+are distributed under the license reproduced below:
 
     sdcard.py
         https://github.com/micropython/micropython-lib/blob/master/micropython/drivers/storage/sdcard/sdcard.py
@@ -7,7 +7,15 @@ distributed under the license reproduced below:
         commit 446038da9b03ad2aa67e256134937e19ff8d0a73
         retrieved 2026-08-09
 
-The sdcard module declares no license of its own in its manifest, so it falls
+    umqtt/simple.py
+        https://github.com/micropython/micropython-lib/blob/master/micropython/umqtt.simple/umqtt/simple.py
+        module version 1.8.1
+        commit a7fe5c39f39bb52ae3e520ab5c1554c62dcddc29
+        retrieved 2026-10-18
+        Unmodified. Its corrections live in the _Client subclass in
+        pico/mqtt_helper.py, so this file stays a straight swap.
+
+Neither module declares a license of its own in its manifest, so both fall
 under the micropython-lib repository default stated in its LICENSE file:
 "Files not belonging to a particular module are provided under the MIT
 license, unless explicitly stated otherwise."

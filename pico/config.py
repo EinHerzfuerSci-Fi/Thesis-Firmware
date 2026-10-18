@@ -83,6 +83,11 @@ WIFI_POWER_MANAGEMENT = "PM_POWERSAVE" if BATTERY_POWERED else "PM_NONE"
 # =====================================================================
 
 
+# The chip's unique ID as 16 lowercase hex digits: the Datenspec's dev, the
+# {device_id} in every topic and the MQTT client ID. The RP2350 returns 8 bytes.
+DEVICE_ID = ubinascii.hexlify(unique_id()).decode("utf-8")
+
+
 def _get_default_device_name() -> str:
     """
     Generates a unique device name based on the microcontroller's unique ID.
@@ -93,12 +98,11 @@ def _get_default_device_name() -> str:
     :return: A string representing the unique device name
     :rtype: str
     """
-    chip_id = ubinascii.hexlify(unique_id()).decode("utf-8")
-    return f"pie-pico-{chip_id[-8:]}"
+    return f"pie-pico-{DEVICE_ID[-8:]}"
 
 
-# Device name for the network, automatically generated from device ID, can be
-# overridden by setting this variable in secrets.json.
+# Display name only, for info.sys.device_name and the network. Can be overridden
+# in secrets.json. Never used to address the device: that is DEVICE_ID.
 DEVICE_NAME = _secrets.get("device_name") or _get_default_device_name()
 
 # Master switch for the MQTT uplink. When False the device never connects to a
@@ -114,9 +118,8 @@ MQTT_USER = _secrets.get("mqtt_user", "")
 MQTT_PASSWORD = _secrets.get("mqtt_password", "")
 MQTT_KEEPALIVE = 60
 
-# Must be uniqe per device, should be achieved by unique device NAME
-MQTT_TOPIC_PREFIX = f"platform/{DEVICE_NAME}"
-MQTT_CLIENT_ID = DEVICE_NAME
+# Must be unique per broker; the chip ID guarantees that.
+MQTT_CLIENT_ID = DEVICE_ID
 
 
 def broker_for(net: dict) -> str:
@@ -132,30 +135,31 @@ def broker_for(net: dict) -> str:
     return net["broker"] or ""
 
 
-# Topics derived from the prefix. One topic per record kind rather than one
-# topic with a type field: it lets a subscriber take just the alerts, and it
-# keeps the retained status message out of the data stream.
-MQTT_TOPIC_DATA = MQTT_TOPIC_PREFIX + "/data"
-MQTT_TOPIC_ERR = MQTT_TOPIC_PREFIX + "/err"
-MQTT_TOPIC_ALERT = MQTT_TOPIC_PREFIX + "/alert"
-MQTT_TOPIC_INFO = MQTT_TOPIC_PREFIX + "/info"
+# Topics, QoS and retain flags are not configured here: they come from
+# datenspec_const (T_*, QOS_*, RETAIN_*), filled with DEVICE_ID, so the device
+# can never drift from the spec the pipeline reads with.
 
-# Retained, and also the last will. A subscriber that connects long after the
-# device did still learns whether it is alive, and a device that drops off the
-# network without disconnecting gets its "offline" published by the broker.
-MQTT_TOPIC_STATUS = MQTT_TOPIC_PREFIX + "/status"
-MQTT_PAYLOAD_ONLINE = b"online"
-MQTT_PAYLOAD_OFFLINE = b"offline"
-
-# QoS 1 for anything that is data: at-least-once means the broker may see a
-# record twice after a reconnect, which a log can live with, while QoS 0 means
-# it may see it never, which it cannot.
-MQTT_QOS_DATA = 1
-
-# Seconds before a socket operation gives up. Without this a broker that goes
-# silent without closing the connection hangs a QoS 1 publish forever, waiting
-# for a PUBACK that is not coming.
+# Seconds before a socket operation gives up: the TCP connect, the CONNACK and
+# every receive after it. Without this a broker that goes silent without
+# closing the connection hangs a QoS 1 publish forever, waiting for a PUBACK
+# that is not coming. Kept at 5 s although a stalled broker then costs one full
+# sample cycle, once per outage.
 MQTT_SOCKET_TIMEOUT = 5
+
+# Total bytes of received commands waiting for the run logic. A cmd is about
+# 200 B, so this holds two; the laptop sends one at a time and waits for the
+# ack. A single message above this is discarded unread and never allocated.
+MQTT_CMD_QUEUE_BYTES = 512
+
+# Upper bound on messages fetched per service() call, so a flood of incoming
+# messages cannot hold up the sample cycle.
+MQTT_RX_PER_CYCLE = 4
+
+# After an idle ping, something has to arrive within this time (PINGRESP,
+# PUBACK or a cmd), or the connection counts as dead. MQTT 3.1.1 3.1.2.10 asks
+# a client to close the connection when no PINGRESP comes back in reasonable
+# time; umqtt.simple sends pings but never checks for the answer.
+MQTT_PING_RESPONSE_MS = 10_000
 
 # Reconnect backoff. Doubles from the minimum up to the maximum, so a broker
 # that is down for hours is probed every few minutes rather than every few
