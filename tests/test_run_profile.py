@@ -5,7 +5,8 @@ from pathlib import Path
 
 import profiles
 import pytest
-from datenspec.models import parse_record
+from datenspec.models import FORBID_EXTRA, parse_record
+from datenspec.models.profile import RunConfig
 from records import RecordBuilder
 from run_profile import (
     Profile,
@@ -80,6 +81,10 @@ class TestImage:
     @pytest.mark.parametrize("name", sorted(profiles.PROFILES))
     def test_every_profile_in_the_image_is_valid(self, name):
         assert Profile.load(name).name == name
+
+    @pytest.mark.parametrize("name", sorted(profiles.PROFILES))
+    def test_every_cfg_in_the_image_passes_the_spec(self, name):
+        RunConfig.model_validate(Profile.load(name).cfg(), context={FORBID_EXTRA: True})
 
     def test_names(self):
         assert Profile.names() == sorted(profiles.PROFILES)
