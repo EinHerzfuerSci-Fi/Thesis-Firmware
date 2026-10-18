@@ -3,10 +3,12 @@ Durable copy of every Pico record on the microSD card, as JSON Lines.
 
 Storage receives finished records, header included, serialises each once and
 appends it to the current log file under LOG_DIR. While the card is missing
-or failing it keeps the lines in a bounded RAM buffer and replays them in
-order once a mount succeeds. It never builds a record: errors leave through
-the on_error callback, and the tele.sd, tele.buf and info.sd groups are
-returned for the record builder to place.
+or failing it keeps the lines in a bounded ring in the Pico's flash, which
+survives a reboot, and falls back to a bounded RAM buffer only when flash
+fails. Both are replayed in order once a mount succeeds. It never builds a
+record: errors leave through the on_error callback, and the tele.sd,
+tele.buf and info.sd groups are returned for the record builder to place.
+position and read_lines let a later reader walk the card log forward.
 
 Three states, named as in the Datenspec: DISCONNECTED (not mounted),
 CONNECTED (writing to the card) and DEGRADED (the card failed; buffering
@@ -22,6 +24,8 @@ from config import (
     LOG_BUFFER_BYTES,
     LOG_BUFFER_RECORDS,
     LOG_DIR,
+    LOG_FLASH_BUFFER_BYTES,
+    LOG_FLASH_BUFFER_PATHS,
     LOG_ROTATE_BYTES,
     SD_MOUNT_POINT,
     flush_policy,
@@ -39,6 +43,7 @@ if TYPE_CHECKING:
 _ticks_ms = time.ticks_ms  # type: ignore[attr-defined]
 _ticks_diff = time.ticks_diff  # type: ignore[attr-defined]
 
+_ENOENT: int = const(2)
 _EBADF: int = const(9)
 _EEXIST: int = const(17)
 _ENOMEM: int = const(12)
@@ -113,12 +118,13 @@ def print_error(module: str, reason: str, code: int, state: str | None) -> None:
 
 class Storage:
     """
-    The record log on the SD card, with a RAM buffer for when it is missing.
+    The record log on the SD card, buffered in flash, else RAM, without it.
 
     Usage: mount() once at boot, write_record() for every finished record
     and publish the line it returns, set uplink_status once per cycle, and
     call mount() again while DEGRADED to bring the card back. Reads for tele
-    and info go through tele_sd(), tele_buf() and info_sd().
+    and info go through tele_sd(), tele_buf() and info_sd(); position and
+    read_lines walk the card log forward for a replay.
 
     Nothing here raises on a card failure. Every failure degrades, reports
     through on_error and is retried by the next mount().
@@ -132,6 +138,7 @@ class Storage:
         buffer_cap: int = LOG_BUFFER_RECORDS,
         buffer_bytes: int = LOG_BUFFER_BYTES,
         on_error=print_error,
+        flash_bytes: int = LOG_FLASH_BUFFER_BYTES,
     ):
         """
         Sets up an unmounted Storage; nothing touches the card until mount.
@@ -148,6 +155,8 @@ class Storage:
             record, header included, and hands it back through
             write_record(record, flush=True) and to the uplink. See
             _report_error for the rules it can rely on.
+        :param flash_bytes: Flash buffer bound in bytes, both halves
+            together; 0 turns the flash tier off and leaves only RAM
         """
         self._driver = driver
         self._mount_point: str = mount_point
@@ -179,6 +188,18 @@ class Storage:
         """Lines discarded from a full buffer since this object was created."""
         self._dropped_since_drain: int = 0
         """Lines discarded in the current outage, reported by the next drain."""
+
+        self._flash_cap: int = flash_bytes
+        self._flash_loaded: bool = False
+        """Whether the halves' sizes below match the files; read lazily."""
+        self._flash_off: bool = False
+        """Set when flash failed; lines go to RAM until the next drain."""
+        self._flash_current: int = 0
+        """Index into LOG_FLASH_BUFFER_PATHS of the half being appended to."""
+        self._flash_bytes: list = [0, 0]
+        """Size of each half in bytes."""
+        self._flash_lines: list = [0, 0]
+        """Lines in each half, counted as dropped when a half is deleted."""
 
         self._records_since_last_flush: int = 0
         self._last_flush_ms: int = _ticks_ms()
@@ -424,11 +445,250 @@ class Storage:
         # One write call per record: a power cut then leaves at most one
         # partial line, never a complete line without its newline.
         self._file().write(line + "\n")
-        self._log_bytes += len(line) + 1
+        # Bytes, not characters: position hands this out as a file offset.
+        self._log_bytes += len(line.encode()) + 1
+
+    # Flash buffer
+
+    def _flash_scan(self, index: int) -> bool:
+        """
+        Reads one half's size and line count, ending an unfinished last line.
+
+        A power cut during an append can leave the last line without its
+        newline, and the next append would glue onto it. Like the card log,
+        the fragment is closed and stays as a line of its own; it reaches
+        the card as a line readers skip.
+
+        :param index: 0 or 1, into LOG_FLASH_BUFFER_PATHS
+        :return: True if an unfinished last line was ended
+        :rtype: bool
+        :raises OSError: From open, read or the repairing write
+        """
+        path = LOG_FLASH_BUFFER_PATHS[index]
+        size = 0
+        lines = 0
+        last = b"\n"
+        try:
+            f = open(path, "rb")
+        except OSError as e:
+            if not e.args or e.args[0] != _ENOENT:
+                raise
+        else:
+            with f:
+                while True:
+                    # Small reads: the half can be far larger than spare RAM.
+                    chunk = f.read(256)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    lines += chunk.count(b"\n")
+                    last = chunk[-1:]
+
+        repaired = last != b"\n"
+        if repaired:
+            with open(path, "a") as tail:
+                tail.write("\n")
+            size += 1
+            lines += 1
+        self._flash_bytes[index] = size
+        self._flash_lines[index] = lines
+        return repaired
+
+    def _flash_pick_current(self) -> int:
+        """
+        Which half to append to after the sizes were read from the files.
+
+        Appending never leaves both halves full (see _flash_append), so a
+        full half is the older one and the other is current. With no full
+        half at most one has lines, and appending continues there. Two full
+        or two partial halves only come from a changed LOG_FLASH_BUFFER_BYTES;
+        the smaller is then taken as the newer.
+
+        :return: 0 or 1
+        :rtype: int
+        """
+        half = self._flash_cap // 2
+        a, b = self._flash_bytes
+        if (a >= half) != (b >= half):
+            return 1 if a >= half else 0
+        if (a == 0) != (b == 0):
+            return 0 if a else 1
+        return 0 if a <= b else 1
+
+    def _flash_fail(self, reason: str, error_code: int) -> None:
+        """
+        Gives up on flash until the next drain and reports why.
+
+        From here on lines go to RAM, which keeps arrival order: the drain
+        replays flash first, so RAM may only ever hold lines newer than
+        every line in flash. The sizes are read from the files again next
+        time, since a failed write may have left part of a line.
+
+        :param reason: err.reason
+        :param error_code: err.code, an errno where there is one
+        :return: None
+        """
+        self._flash_off = True
+        self._flash_loaded = False
+        self._report_error(reason, error_code)
+
+    def _flash_load(self) -> bool:
+        """
+        Reads the halves' sizes once, on first use after boot or a failure.
+
+        Lazy rather than in the constructor so that creating Storage touches
+        nothing and the receiver of a report already has its Storage.
+
+        :return: True if the sizes are known and flash is usable
+        :rtype: bool
+        """
+        if self._flash_loaded:
+            return True
+        repaired = False
+        try:
+            for index in (0, 1):
+                if self._flash_scan(index):
+                    repaired = True
+        except OSError as e:
+            self._flash_fail("flash_load", e.args[0] if e.args else 0)
+            return False
+        self._flash_current = self._flash_pick_current()
+        self._flash_loaded = True
+        if repaired:
+            # Not an errno, like the card's repair report.
+            self._report_error("repaired unfinished flash line", 0)
+        return True
+
+    def _flash_remove(self, index: int) -> None:
+        """
+        Deletes one half; a half that does not exist counts as deleted.
+
+        :param index: 0 or 1, into LOG_FLASH_BUFFER_PATHS
+        :return: None
+        :raises OSError: From os.remove, except ENOENT
+        """
+        try:
+            os.remove(LOG_FLASH_BUFFER_PATHS[index])
+        except OSError as e:
+            if not e.args or e.args[0] != _ENOENT:
+                raise
+        self._flash_bytes[index] = 0
+        self._flash_lines[index] = 0
+
+    def _flash_append(self, line: str) -> bool:
+        """
+        Appends one line to the current half, switching halves when full.
+
+        A half is full once it holds LOG_FLASH_BUFFER_BYTES / 2 or more.
+        The other half is deleted before the append that fills the current
+        one, not after: a power cut then never leaves two full halves, and
+        _flash_pick_current can tell the older half after a reboot. Its
+        lines count as dropped, reported by the next drain like RAM drops.
+
+        Each append opens and closes the file, which commits it in LittleFS:
+        a reset loses at most the line being written.
+
+        :param line: A serialised record without newline
+        :return: True if the line is in flash, False if it has to go to RAM
+        :rtype: bool
+        """
+        if self._flash_cap <= 0 or self._flash_off:
+            return False
+        if not self._flash_load():
+            return False
+
+        current: int = self._flash_current
+        other: int = 1 - current
+        size: int = len(line.encode()) + 1
+        fills: bool = self._flash_bytes[current] + size >= self._flash_cap // 2
+        pe = "flash_write"
+        try:
+            if fills:
+                pe = "flash_switch"
+                dropped = self._flash_lines[other]
+                self._flash_remove(other)
+                self._dropped += dropped
+                self._dropped_since_drain += dropped
+                pe = "flash_write"
+            with open(LOG_FLASH_BUFFER_PATHS[current], "a") as f:
+                f.write(line + "\n")
+        except OSError as e:
+            self._flash_fail(pe, e.args[0] if e.args else 0)
+            return False
+
+        self._flash_bytes[current] += size
+        self._flash_lines[current] += 1
+        if fills:
+            self._flash_current = other
+        return True
+
+    def _flash_drain_half(self, index: int) -> int | None:
+        """
+        Copies one half to the card log, line by line.
+
+        Card errors propagate, so the caller degrades as for any drain
+        failure. Flash errors only stop this half: the card is fine, and
+        the half stays in flash for the next drain.
+
+        :param index: 0 or 1, into LOG_FLASH_BUFFER_PATHS
+        :return: None if the whole half reached the log file, else the
+            errno of the flash read that failed
+        :rtype: int | None
+        :raises OSError: From writing or rotating the card log
+        """
+        try:
+            f = open(LOG_FLASH_BUFFER_PATHS[index], "r")
+        except OSError as e:
+            return e.args[0] if e.args else 0
+        try:
+            while True:
+                try:
+                    raw = f.readline()
+                except OSError as e:
+                    return e.args[0] if e.args else 0
+                if not raw:
+                    return None
+                line = raw.rstrip("\n")
+                if line:
+                    self._write_line(line)
+                    self._rotate_if_needed()
+        finally:
+            try:
+                f.close()
+            except OSError:
+                pass  # read-only handle, nothing to lose
+
+    def _flash_clear(self) -> None:
+        """Deletes both halves once they are on the card."""
+        for index in (0, 1):
+            try:
+                self._flash_remove(index)
+            except OSError as e:
+                # Left in flash, the lines are replayed again by the next
+                # drain; duplicates are resolved by the pipeline.
+                self._flash_loaded = False
+                self._report_error("flash_clear", e.args[0] if e.args else 0)
+                return
+        self._flash_current = 0
+
+    def _hold(self, line: str) -> None:
+        """
+        Keeps a line that cannot reach the card: in flash, else in RAM.
+
+        :param line: A serialised record without newline
+        :return: None
+        """
+        if not self._flash_append(line):
+            self._buffer_line(line)
 
     def _drain_buffers(self) -> bool:
         """
-        Replays the RAM buffer into the log file in arrival order and clears it.
+        Replays flash and RAM into the log file in arrival order and clears them.
+
+        Flash goes first, older half before newer, then RAM: RAM only takes
+        lines once flash has failed, so everything in it is newer. The
+        halves are deleted only after the log file is flushed. A half left
+        from before a reboot is replayed the same way at the first mount.
 
         If lines were dropped during the outage, the drop count is reported
         first, while the card is known to be there: the receiver's err
@@ -450,7 +710,18 @@ class Storage:
         if self._state != CONNECTED:
             return False
 
-        if not self._buffer and not self._dropped_since_drain:
+        flash_pending: bool = (
+            self._flash_cap > 0
+            and self._flash_load()
+            and (self._flash_bytes[0] > 0 or self._flash_bytes[1] > 0)
+        )
+        # Loading may have reported a repair, and its err record may have
+        # taken the card away.
+        if self._state != CONNECTED:
+            return False
+
+        if not self._buffer and not flash_pending and not self._dropped_since_drain:
+            self._flash_off = False
             return True
 
         if self._dropped_since_drain:
@@ -463,7 +734,13 @@ class Storage:
             if self._state != CONNECTED:
                 return False
 
+        unread: int | None = None
         try:
+            if flash_pending:
+                current = self._flash_current
+                for index in (1 - current, current):
+                    if self._flash_bytes[index] and unread is None:
+                        unread = self._flash_drain_half(index)
             for line in self._buffer:
                 self._write_line(line)
                 # A full buffer is larger than one log file.
@@ -475,6 +752,14 @@ class Storage:
 
         self._buffer = []
         self._buffer_bytes = 0
+        self._flash_off = False
+        if unread is not None:
+            # Kept in flash for the next drain, so nothing is lost; the
+            # report comes now that the card holds everything else.
+            self._flash_loaded = False
+            self._report_error("flash_read", unread)
+        elif flash_pending:
+            self._flash_clear()
         return True
 
     def _write(self, line: str, flush: bool) -> bool:
@@ -503,7 +788,7 @@ class Storage:
 
         # not an else statement to catch possible degradation above
         if self._state != CONNECTED:
-            self._buffer_line(line)
+            self._hold(line)
             return False
 
         return True
@@ -585,13 +870,119 @@ class Storage:
 
     @property
     def dropped(self) -> int:
-        """Lines discarded from a full buffer since boot."""
+        """Lines discarded from a full buffer, RAM or flash, since boot."""
         return self._dropped
+
+    @property
+    def flash_buffer_bytes(self) -> int:
+        """
+        Bytes waiting in the flash buffer, both halves together.
+
+        For the console and tests only: tele.buf is the RAM buffer in the
+        Datenspec and keeps reporting just that. Reads the halves on first
+        use, which may report through on_error.
+        """
+        if self._flash_cap <= 0 or not self._flash_load():
+            return 0
+        return self._flash_bytes[0] + self._flash_bytes[1]
 
     @property
     def errors_suppressed(self) -> int:
         """Errors not reported because they happened inside on_error."""
         return self._errors_suppressed
+
+    # Reading the card log back
+
+    @property
+    def position(self) -> tuple | None:
+        """
+        Where the next line will start in the card log: (file_no, offset).
+
+        file_no is the number in the log file's name, offset a byte offset
+        into it. Counts lines not yet flushed as well, so read_lines from
+        here only sees lines written after this call. None unless CONNECTED:
+        a line that cannot reach the card has no position yet.
+        """
+        if self._state != CONNECTED or self._log_path is None:
+            return None
+        name = self._log_path.rsplit("/", 1)[-1]
+        return int(name[:5]), self._log_bytes
+
+    @staticmethod
+    def _log_after(file_no: int) -> int | None:
+        """The number of the first log file after file_no, or None."""
+        later = None
+        for name in os.listdir(LOG_DIR):
+            if name.endswith(".jsonl"):
+                number = int(name[:5])
+                if number > file_no and (later is None or number < later):
+                    later = number
+        return later
+
+    def read_lines(self, pos: tuple, max_lines: int) -> tuple:
+        """
+        Reads up to max_lines lines of the card log forward from pos.
+
+        Crosses into the next log file at the end of one, and skips lines
+        that are not valid JSON: repaired fragments of a power cut, and the
+        tail of a line when pos points into its middle. An unfinished last
+        line in the newest file is being written or not yet flushed; reading
+        stops before it, so the next call picks it up whole.
+
+        Reads only flushed bytes, through a second handle. A card that fails
+        to answer degrades, as in capacity().
+
+        :param pos: (file_no, offset), from position or a previous call
+        :param max_lines: Upper bound on the lines returned
+        :return: (lines without newline, the position after the last line
+            read); ([], pos) unless CONNECTED
+        :rtype: tuple
+        """
+        lines: list = []
+        if self._state != CONNECTED:
+            return lines, pos
+        file_no, offset = pos
+        try:
+            while len(lines) < max_lines:
+                path = LOG_DIR + "/{:05d}.jsonl".format(file_no)
+                at_end = False
+                try:
+                    f = open(path, "rb")
+                except OSError as e:
+                    if not e.args or e.args[0] != _ENOENT:
+                        raise
+                    at_end = True  # deleted or never written: move on
+                else:
+                    with f:
+                        f.seek(offset)
+                        while len(lines) < max_lines:
+                            raw = f.readline()
+                            if not raw:
+                                at_end = True
+                                break
+                            if raw[-1:] != b"\n":
+                                if self._log_after(file_no) is None:
+                                    break  # still being written
+                                # A fragment no mount ever closed.
+                                offset += len(raw)
+                                at_end = True
+                                break
+                            offset += len(raw)
+                            try:
+                                text = raw[:-1].decode()
+                                json.loads(text)
+                            except ValueError:
+                                continue  # UnicodeError is a ValueError too
+                            lines.append(text)
+                if not at_end:
+                    break
+                later = self._log_after(file_no)
+                if later is None:
+                    break
+                file_no, offset = later, 0
+        except OSError as e:
+            self._degrade("read_lines", e.args[0] if e.args else 0)
+        return lines, (file_no, offset)
 
     # Card capacity, for info.sd
 

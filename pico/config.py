@@ -292,6 +292,23 @@ LOG_BUFFER_RECORDS = LOG_BUFFER_MINUTES * 60 // SAMPLE_INTERVAL
 # Starting value: tune it against gc.mem_free() during a card-out test.
 LOG_BUFFER_BYTES = 48_000
 
+# Flash buffer, the main buffer while the card is missing. Lines go to the
+# Pico's internal LittleFS instead of RAM, so they survive a reboot as well
+# as an outage; the RAM buffer above is only the fallback when a flash write
+# fails. Two files of LOG_FLASH_BUFFER_BYTES / 2 each form a ring: lines are
+# appended to one, and when it is full the other is deleted and becomes the
+# current one. Only appends and whole-file deletes, which LittleFS spreads
+# over the flash, and nothing is written while the card is there.
+# Starting value: check what is free with os.statvfs('/') on the device
+# (f_bsize * f_bfree) and raise it as far as the firmware files allow. The
+# ring keeps between one and two halves, so at 1.2 kB every 5 s 128 kB holds
+# between about 4.5 and 9 minutes. Wear: one 1.2 kB append every 5 s is
+# about 20 MB a day while the card is out, a few times that once LittleFS
+# rewrites the partly filled last block, spread over the free blocks. With
+# about 1 MB free and 100 000 erase cycles that is still years of outages.
+LOG_FLASH_BUFFER_BYTES = 128_000
+LOG_FLASH_BUFFER_PATHS = ("/buf_a.jsonl", "/buf_b.jsonl")
+
 # On device log location and the size at which a file is rotated.
 # At about 1.2 kB per data record every 5 s, 1 MB is a new file roughly every
 # 70 minutes, some 20 a day. Much smaller fills the directory: every mount
