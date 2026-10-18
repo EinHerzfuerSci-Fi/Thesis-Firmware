@@ -250,6 +250,15 @@ RUN_DUR_DEFAULT = None  # Seconds
 RUN_CMD_IDS_KEPT = 8
 
 # =====================================================================
+# Telemetry
+# =====================================================================
+
+# Seconds between two tele records, inside and outside runs. The data spec
+# calls tele a snapshot of about 60 s; at a 5 s sample interval it lands on
+# every twelfth cycle, a little later when a cycle overruns.
+TELE_INTERVAL_S = 60
+
+# =====================================================================
 # Sensors GPIO
 # =====================================================================
 

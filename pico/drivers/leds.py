@@ -153,6 +153,34 @@ def phase_word(ms: int, pwm_hz: int) -> int:
     return periods - 1
 
 
+def describe(pwm_hz: int, pins: dict = LED_PIN_ID, pio_hz: int = LED_PIO_HZ) -> dict:
+    """
+    The leds, pio and pwm fields of the info record.
+
+    A function rather than only a method of Leds: info goes out at boot,
+    before a run has brought the driver up, and touching no hardware it
+    also runs on the host.
+
+    pwm.sync is False: the PWM runs free against the integration window,
+    which at 10 kHz and 50 ms integrations is 500 periods per window and
+    an error below 0.2 percent from the partial periods at its edges.
+
+    :param pwm_hz: PWM frequency
+    :param pins: GPIO number per LED ID
+    :param pio_hz: State machine clock
+    :return: Fragment for the info record
+    :rtype: dict
+    """
+    return {
+        "leds": [
+            {"id": led_id, "peak_nm": LED_PEAK_NM.get(led_id), "pin": pin_id}
+            for led_id, pin_id in pins.items()
+        ],
+        "pio": {"hz": pio_hz, "prog": PROG},
+        "pwm": {"hz": pwm_hz, "sync": False},
+    }
+
+
 # =====================================================================
 # PIO program
 # =====================================================================
@@ -444,27 +472,13 @@ class Leds:
 
     def info(self) -> dict:
         """
-        The leds, pio and pwm fields of the info record.
+        The leds, pio and pwm fields of the info record, as this driver runs.
 
-        pwm.sync is False: the PWM runs free against the integration window,
-        which at 10 kHz and 50 ms integrations is 500 periods per window and
-        an error below 0.2 percent from the partial periods at its edges.
-
-        :return: Fragment for the info record
+        :return: Fragment for the info record, see describe()
         :rtype: dict
         """
-        return {
-            "leds": [
-                {
-                    "id": led_id,
-                    "peak_nm": LED_PEAK_NM.get(led_id),
-                    "pin": channel.pin_id,
-                }
-                for led_id, channel in self._channels.items()
-            ],
-            "pio": {"hz": self.pio_hz, "prog": PROG},
-            "pwm": {"hz": self.pwm_hz, "sync": False},
-        }
+        pins = {led_id: channel.pin_id for led_id, channel in self._channels.items()}
+        return describe(self.pwm_hz, pins, self.pio_hz)
 
     def deinit(self) -> None:
         """

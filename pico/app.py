@@ -4,12 +4,18 @@ Application: brings up the uplink and the sensors, then samples into storage.
 Runs start and stop on cmd from the laptop only; outside a run the device
 keeps watching the DHT22 for the alarms. Every record goes through emit:
 stored first, then published as exactly the line the card got.
+
+Boot: counters and the record builder, card, Wi-Fi, uplink, a short wait
+for the first NTP sync, then info, retained, once per boot. tele follows
+every TELE_INTERVAL_S, inside and outside runs. What the firmware has to
+say goes through log instead of print; failures are err records.
 """
 
 import time
 
 import clock
 import config
+import log
 import records
 import version
 from alarms import Alarms
@@ -27,20 +33,35 @@ from datenspec_const import (
     K_ERR,
     K_INFO,
     K_RUN,
+    K_TELE,
+    LVL_DEBUG,
+    LVL_INFO,
+    LVL_WARN,
 )
 from drivers import dht22, ds18b20
 from drivers.dht22 import DHT22
 from drivers.ds18b20 import DS18B20
-from drivers.leds import Leds
+from drivers.leds import Leds, describe
 from drivers.tcs3448 import TCS3448
 from errors import ErrorReporter
+from health import (
+    Telemetry,
+    ds18b20_rom,
+    info_body,
+    mem_free,
+    reset_cause,
+    sensors_group,
+)
 from net import wifi
 from net.mqtt import MQTT_Handler
+from net.ntp import NtpClient
 from run_control import RunControl
+from run_profile import Profile, profiles_info
 from storage import Storage
 
 # MicroPython-only; CPython's typeshed, which mypy reads for time, lacks them.
 _ticks_ms = time.ticks_ms  # type: ignore[attr-defined]
+_ticks_add = time.ticks_add  # type: ignore[attr-defined]
 _ticks_diff = time.ticks_diff  # type: ignore[attr-defined]
 
 print("awake\n")
@@ -51,6 +72,11 @@ MODULE: str = "app"
 # Records whose loss damages the evaluation; stored with flush.
 _FLUSHED = (K_RUN, K_INFO, K_ERR)
 
+# Longest sleep between two NTP polls while the loop waits. A reply read
+# later than NTP_MAX_RTT_MS after its request is discarded, so the wait is
+# cut into steps well below that.
+_IDLE_STEP_MS = 10
+
 # =====================================================================
 # Sensors
 # =====================================================================
@@ -58,28 +84,28 @@ _FLUSHED = (K_RUN, K_INFO, K_ERR)
 temperature_bus = DS18B20()
 security_sensor = DHT22()
 
-if temperature_bus.sensors:
-    print(f"DS18B20 on the bus: {temperature_bus.sensors}")
-else:
-    print("no DS18B20 found: check the data pin and the 4.7k pull-up")
-
 # Each sensor's problem of the last cycle, so a lasting one is reported once
 # rather than every sample.
 _problems = {"ds18b20": None, "dht22": None}
 
 
-def _report(module: str, problem: str | None) -> None:
+def _report(module: str, problem: str | None, code: int = 0) -> None:
     """
     Reports a sensor problem when it starts, not again while it lasts.
 
+    The start is an err record; the end, a valid reading again, is logged,
+    so the stream shows how long the sensor was gone.
+
     :param module: err.module, the sensor's name
     :param problem: err.reason of this cycle, None if the sensor is fine
+    :param code: err.code, the OSError code behind the problem if any
     :return: None
     """
     if problem != _problems[module]:
         if problem is not None:
-            # Becomes on_error(module, ...) once the ErrorReporter is wired in.
-            print("{}: {}".format(module, problem))
+            reporter(module, problem, code, None)
+        else:
+            log.log(LVL_INFO, module, "reading again")
         _problems[module] = problem
 
 
@@ -110,13 +136,11 @@ def start_cycle(profile) -> None:
         if leds is not None:
             leds.deinit()
         leds = Leds(pwm_hz=profile.pwm_hz)
-        print(leds.info())
+        log.log(LVL_DEBUG, MODULE, "leds up", leds.info())
     cycle = Cycle(leds, spectral_sensor, profile)
-    print(f"profile {profile.name}: {profile.sequence}")
-
-
-if not spectral_sensor.present:
-    print("TCS3448 did not answer: check the I2C wiring")
+    log.log(
+        LVL_DEBUG, MODULE, "profile " + profile.name, {"sequence": profile.sequence}
+    )
 
 
 def sample() -> tuple:
@@ -147,7 +171,7 @@ def sample() -> tuple:
     spectral = cycle.run(_ticks_ms()) if cycle else None
 
     dht22_field = dht22.to_field(security_sensor.read())
-    _report("dht22", security_sensor.problem)
+    _report("dht22", security_sensor.problem, security_sensor.errno)
 
     if converted:
         while not temperature_bus.ready():
@@ -174,7 +198,7 @@ def watch() -> tuple:
     """
     up_ms = clock.now_ms()
     dht22_field = dht22.to_field(security_sensor.read())
-    _report("dht22", security_sensor.problem)
+    _report("dht22", security_sensor.problem, security_sensor.errno)
     return dht22_field, up_ms
 
 
@@ -182,13 +206,17 @@ def watch() -> tuple:
 # Records, storage and uplink
 # =====================================================================
 
+# The NTP client exists before the builder, which takes its wall clock; it
+# sends nothing until the loop services it with a link up.
+reporter = ErrorReporter()
+ntp = NtpClient(on_error=reporter)
 records.init(
     config.DEVICE_ID,
     version.FW_VERSION,
     FlashCounter(BOOT_COUNTER_PATH, critical=True).next(),
+    unix_s=ntp.unix_s,
 )
 
-reporter = ErrorReporter()
 store = Storage(on_error=reporter)
 store.mount()
 
@@ -200,17 +228,19 @@ def _no_link() -> bool:
 
 # A failed join leaves the uplink without a link: records still go to the
 # card, and no cmd can arrive until the next boot.
+wlan = None
+wifi_failure: str | None = None
 try:
     wlan, net = wifi.connect()
     broker = wifi.resolve_broker(wlan, net)
     link_up = wlan.isconnected
+    ntp.set_server(config.ntp_server_for(net))
 except wifi.WiFiError as e:
-    print("wifi:", e)
+    wifi_failure = str(e)
     broker = None
     link_up = _no_link
 uplink = MQTT_Handler(broker=broker, on_error=reporter, link_up=link_up)
 reporter.attach(store, uplink)
-uplink.connect()
 
 
 def emit(built: list) -> None:
@@ -230,6 +260,83 @@ def emit(built: list) -> None:
             continue
         alarm_id = record[F_ID] if k == K_ALERT else None
         uplink.publish(k, line, alarm_id)
+
+
+def idle(wait_ms: int, until=None) -> None:
+    """
+    Waits, keeping the NTP exchange going.
+
+    :param wait_ms: Longest wait in ms; nothing but one service if <= 0
+    :param until: Ends the wait early once it returns True, or None
+    :return: None
+    """
+    deadline = _ticks_add(_ticks_ms(), max(wait_ms, 0))
+    while True:
+        if link_up():
+            ntp.service()
+        if until is not None and until():
+            return
+        left = _ticks_diff(deadline, _ticks_ms())
+        if left <= 0:
+            return
+        time.sleep_ms(min(left, _IDLE_STEP_MS))  # type: ignore[attr-defined]
+
+
+log.attach(emit)
+uplink.connect()
+
+# =====================================================================
+# info, once per boot
+# =====================================================================
+
+# One answered read is what makes the DHT22 count as found. The loop's
+# first read follows within its minimum interval and gets this one back.
+security_sensor.read()
+
+# A moment for the first sync, so info, and the boot's first records,
+# carry ts. Without a reply the loop keeps asking.
+if link_up():
+    idle(config.NTP_TIMEOUT_MS, lambda: ntp.synced)
+
+cause = reset_cause()
+emit(
+    [
+        records.build(
+            K_INFO,
+            info_body(
+                sensors_group(
+                    bool(temperature_bus.sensors),
+                    security_sensor.present,
+                    spectral_sensor.present,
+                ),
+                ds18b20_rom(temperature_bus.sensors),
+                # The LEDs are brought up per run; info shows the PWM of the
+                # default profile, a run's own is in its start record.
+                describe(Profile.load().pwm_hz),
+                profiles_info(),
+                store.info_sd(),
+                cause,
+            ),
+        )
+    ]
+)
+
+log.log(
+    LVL_INFO, MODULE, "boot complete", {"reset_cause": cause, "mem_free": mem_free()}
+)
+if wifi_failure is not None:
+    log.log(LVL_WARN, "wifi", wifi_failure)
+if len(temperature_bus.sensors) != 1:
+    log.log(
+        LVL_WARN,
+        "ds18b20",
+        "expected one DS18B20: check the data pin and the 4.7k pull-up",
+        {"found": temperature_bus.sensors},
+    )
+if not spectral_sensor.present:
+    log.log(LVL_WARN, "tcs3448", "did not answer: check the I2C wiring")
+
+telemetry = Telemetry(store, uplink, ntp, wlan)
 
 
 # =====================================================================
@@ -317,6 +424,6 @@ while True:
         emit(alarms.check(dht22_field, None, up_ms))
         interval_ms = config.SAMPLE_INTERVAL * 1000
     emit(control.tick())
-    wait_ms = interval_ms - _ticks_diff(_ticks_ms(), began)
-    if wait_ms > 0:
-        time.sleep_ms(wait_ms)  # type: ignore[attr-defined]
+    if telemetry.due():
+        emit([records.build(K_TELE, telemetry.body())])
+    idle(interval_ms - _ticks_diff(_ticks_ms(), began))
