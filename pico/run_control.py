@@ -15,6 +15,12 @@ active, then the end record closes it. Every handler returns the records it
 built, in that order; the caller stores and publishes them, the way
 ErrorReporter does for err records.
 
+A cmd arrives at least once (QoS 1), so the broker may deliver one again
+after a lost PUBACK. Its ack is kept by cmd ID, and a cmd seen before is
+answered with that same ack record instead of being run again. The repeat
+carries the first one's seq, so the pipeline drops it as a duplicate, while
+a laptop that missed the first ack still gets one.
+
 The run ID comes from the run counter, written to flash before the first
 record of the run. A counter that cannot secure a value refuses the run with
 ack error and reports through on_error; reusing an unsecured ID would risk a
@@ -28,7 +34,7 @@ import json
 
 import clock
 import records
-from config import RUN_DUR_DEFAULT
+from config import RUN_CMD_IDS_KEPT, RUN_DUR_DEFAULT
 from counters import CounterError
 from datenspec_const import (
     ACT_START,
@@ -83,7 +89,14 @@ class RunControl:
     :type profile: Profile | None
     """
 
-    def __init__(self, run_counter, builder=None, now_ms=None, on_error=None) -> None:
+    def __init__(
+        self,
+        run_counter,
+        builder=None,
+        now_ms=None,
+        on_error=None,
+        acks_kept: int = RUN_CMD_IDS_KEPT,
+    ) -> None:
         """
         Binds the parts; nothing is read or written until a run starts.
 
@@ -95,6 +108,8 @@ class RunControl:
         :param on_error: Called as on_error(module, reason, code, state) for
             a run refused by the counter, like ErrorReporter; None to only
             refuse it
+        :param acks_kept: How many cmd IDs, with their ack, are remembered
+            to answer a redelivered cmd
         """
         self._counter = run_counter
         self._records = builder or records
@@ -105,6 +120,9 @@ class RunControl:
         self._dur: int | None = None
         self._started_ms: int = 0
         self._n_data: int = 0
+        self._acks_kept: int = acks_kept
+        # (cmd_id, ack record), oldest first.
+        self._acks: list = []
 
     @property
     def run(self) -> int | None:
@@ -120,7 +138,8 @@ class RunControl:
         Acts on one received cmd, as MQTT_Handler.take_cmd hands it out.
 
         A message that is no cmd, or whose id is not a UUID, cannot be acked
-        (ack.cmd_id has to be one) and is dropped without a record.
+        (ack.cmd_id has to be one) and is dropped without a record. A cmd
+        whose id was answered before is not run again; its ack is repeated.
 
         :param payload: The cmd as bytes, str or an already parsed dict
         :return: Records built, in the order they have to leave
@@ -130,15 +149,36 @@ class RunControl:
         if cmd is None:
             return []
         cmd_id = cmd[F_ID]
+        for seen_id, ack in self._acks:
+            if seen_id == cmd_id:
+                return [ack]
         act = cmd.get(F_ACT)
         try:
             if act == ACT_START:
-                return self._on_start(cmd, cmd_id)
-            if act == ACT_STOP:
-                return self._on_stop(cmd, cmd_id)
-            raise RunRejected("unknown act {}".format(act))
+                built = self._on_start(cmd, cmd_id)
+            elif act == ACT_STOP:
+                built = self._on_stop(cmd, cmd_id)
+            else:
+                raise RunRejected("unknown act {}".format(act))
         except RunRejected as e:
-            return [self._ack(cmd_id, RES_REJECTED, str(e))]
+            built = [self._ack(cmd_id, RES_REJECTED, str(e))]
+        self._keep_ack(cmd_id, built)
+        return built
+
+    def _keep_ack(self, cmd_id: str, built: list) -> None:
+        """
+        Remembers the ack of one cmd, dropping the oldest beyond the bound.
+
+        :param cmd_id: id of the cmd
+        :param built: The records handle built for it, the ack among them
+        :return: None
+        """
+        for record in built:
+            if record.get(F_K) == K_ACK:
+                self._acks.append((cmd_id, record))
+                if len(self._acks) > self._acks_kept:
+                    self._acks.pop(0)
+                return
 
     def _on_start(self, cmd: dict, cmd_id: str) -> list:
         """

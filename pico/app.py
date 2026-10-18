@@ -1,4 +1,10 @@
-"""Application: brings up the uplink and the sensors, then samples into storage."""
+"""
+Application: brings up the uplink and the sensors, then samples into storage.
+
+Runs start and stop on cmd from the laptop only; outside a run the device
+keeps watching the DHT22 for the alarms. Every record goes through emit:
+stored first, then published as exactly the line the card got.
+"""
 
 import time
 
@@ -6,26 +12,44 @@ import clock
 import config
 import records
 import version
-
-# from net import wifi
 from alarms import Alarms
 from capture import Cycle
 from config import BOOT_COUNTER_PATH, RUN_COUNTER_PATH
 from counters import FlashCounter
-from datenspec_const import F_DHT22, F_DS18B20, F_SEQ, F_TCS3448
+from datenspec_const import (
+    F_DHT22,
+    F_DS18B20,
+    F_ID,
+    F_K,
+    F_SEQ,
+    F_TCS3448,
+    K_ALERT,
+    K_ERR,
+    K_INFO,
+    K_RUN,
+)
 from drivers import dht22, ds18b20
 from drivers.dht22 import DHT22
 from drivers.ds18b20 import DS18B20
 from drivers.leds import Leds
 from drivers.tcs3448 import TCS3448
+from errors import ErrorReporter
+from net import wifi
+from net.mqtt import MQTT_Handler
 from run_control import RunControl
-# from storage import Storage
+from storage import Storage
 
 # MicroPython-only; CPython's typeshed, which mypy reads for time, lacks them.
 _ticks_ms = time.ticks_ms  # type: ignore[attr-defined]
 _ticks_diff = time.ticks_diff  # type: ignore[attr-defined]
 
 print("awake\n")
+
+# err.module for what the loop itself reports.
+MODULE: str = "app"
+
+# Records whose loss damages the evaluation; stored with flush.
+_FLUSHED = (K_RUN, K_INFO, K_ERR)
 
 # =====================================================================
 # Sensors
@@ -155,7 +179,7 @@ def watch() -> tuple:
 
 
 # =====================================================================
-# Runs
+# Records, storage and uplink
 # =====================================================================
 
 records.init(
@@ -163,42 +187,130 @@ records.init(
     version.FW_VERSION,
     FlashCounter(BOOT_COUNTER_PATH, critical=True).next(),
 )
-control = RunControl(FlashCounter(RUN_COUNTER_PATH))
-alarms = Alarms()
+
+reporter = ErrorReporter()
+store = Storage(on_error=reporter)
+store.mount()
+
+
+def _no_link() -> bool:
+    """link_up after a failed join: the uplink makes no attempts."""
+    return False
+
+
+# A failed join leaves the uplink without a link: records still go to the
+# card, and no cmd can arrive until the next boot.
+try:
+    wlan, net = wifi.connect()
+    broker = wifi.resolve_broker(wlan, net)
+    link_up = wlan.isconnected
+except wifi.WiFiError as e:
+    print("wifi:", e)
+    broker = None
+    link_up = _no_link
+uplink = MQTT_Handler(broker=broker, on_error=reporter, link_up=link_up)
+reporter.attach(store, uplink)
+uplink.connect()
 
 
 def emit(built: list) -> None:
     """
-    Hands records on; printed until storage and the uplink are wired in.
+    Stores records, then publishes the line each was stored as.
+
+    run, info and err are stored with flush. A record that could not be
+    serialised has no line and is not published either.
 
     :param built: Records in the order they have to leave
     :return: None
     """
     for record in built:
-        print(record)
+        k = record[F_K]
+        line = store.write_record(record, flush=k in _FLUSHED)
+        if line is None:
+            continue
+        alarm_id = record[F_ID] if k == K_ALERT else None
+        uplink.publish(k, line, alarm_id)
 
 
-# Without the uplink no cmd can arrive, so the device starts its own run with
-# the default profile. Received cmds go to control.handle once it is wired in;
-# a run started by one is picked up the same way below.
-emit(control.start())
+# =====================================================================
+# Runs
+# =====================================================================
+
+control = RunControl(FlashCounter(RUN_COUNTER_PATH), on_error=reporter)
+alarms = Alarms()
+
+
+def take_cmds() -> None:
+    """
+    Keeps the uplink alive and acts on every cmd received since last time.
+
+    :return: None
+    """
+    uplink.reconnect()
+    uplink.service()
+    store.uplink_status = uplink.connected
+    cmd = uplink.take_cmd()
+    while cmd is not None:
+        emit(control.handle(cmd))
+        cmd = uplink.take_cmd()
+
+
+def measure(profile) -> dict:
+    """
+    One cycle inside a run: the data record, then the alerts it raises.
+
+    :param profile: The run's profile
+    :return: The data record's m
+    :rtype: dict
+    """
+    if cycle is None or cycle.profile is not profile:
+        start_cycle(profile)
+    m, up_ms = sample()
+    record = control.data(m, up_ms)
+    emit([record])
+    # The alerts follow the data record they refer to.
+    emit(alarms.check(m[F_DHT22], record[F_SEQ], up_ms))
+    return m
+
+
+def abort(e: Exception) -> None:
+    """
+    Ends the run a failed cycle cannot carry on, with reason error.
+
+    The error is reported first, so its err record precedes the run end it
+    caused. The LEDs go dark and the cycle is dropped, so the next run sets
+    both up again from its own profile.
+
+    :param e: What the cycle raised
+    :return: None
+    """
+    global cycle
+    code = e.args[0] if isinstance(e, OSError) and e.args else 0
+    reporter(MODULE, "sample: " + repr(e), code, None)
+    emit(control.fail())
+    if leds is not None:
+        try:
+            leds.off()
+        except OSError:
+            pass
+    cycle = None
+
 
 # The loop never ends: inside a run it measures on the run's profile, outside
 # one it keeps reading the DHT22 at the device's interval, so the alarms are
-# watched whether or not a run is active. The profile is read once per cycle:
-# a run that ended and a new one that started between two cycles brings its
-# own interval and captures.
+# watched whether or not a run is active. cmds are taken at the start of every
+# cycle, so a run started or stopped by one takes effect in the same cycle.
+# The profile is read once per cycle: a run that ended and a new one that
+# started between two cycles brings its own interval and captures.
 while True:
-    profile = control.profile
     began = _ticks_ms()
+    take_cmds()
+    profile = control.profile
     if profile is not None:
-        if cycle is None or cycle.profile is not profile:
-            start_cycle(profile)
-        m, up_ms = sample()
-        record = control.data(m, up_ms)
-        emit([record])
-        # The alerts follow the data record they refer to.
-        emit(alarms.check(m[F_DHT22], record[F_SEQ], up_ms))
+        try:
+            measure(profile)
+        except Exception as e:  # noqa: BLE001 - any failure ends the run
+            abort(e)
         interval_ms = profile.sample_interval_ms
     else:
         dht22_field, up_ms = watch()

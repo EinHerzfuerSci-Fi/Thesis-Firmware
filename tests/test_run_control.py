@@ -322,6 +322,42 @@ class TestStop:
         check(ack)
 
 
+class TestRedelivery:
+    """A cmd the broker delivers again (QoS 1) runs once; its ack repeats."""
+
+    def test_start_runs_once(self, control, counter):
+        ack, start = control.handle(start_cmd())
+        assert control.handle(start_cmd()) == [ack]
+        assert control.run == 7 and counter.value == 8
+
+    def test_stop_runs_once(self, control):
+        control.handle(start_cmd())
+        ack, _ = control.handle(stop_cmd(7))
+        control.handle(start_cmd(id="7c1e4b9a-2d3f-4a5e-8b6c-9d0e1f2a3b4c"))
+        assert control.handle(stop_cmd(7)) == [ack]
+        assert control.run == 8
+
+    def test_rejected_repeats_rejected(self, control):
+        (ack,) = control.handle(stop_cmd(7))
+        control.handle(start_cmd())
+        assert control.handle(stop_cmd(7)) == [ack]
+        assert control.run == 7
+
+    def test_repeat_is_a_duplicate_to_the_pipeline(self, control):
+        ack, _ = control.handle(start_cmd())
+        (again,) = control.handle(start_cmd())
+        assert again["seq"] == ack["seq"] and again["boot"] == ack["boot"]
+
+    def test_oldest_id_is_forgotten(self, counter, builder, clock):
+        control = RunControl(counter, builder, now_ms=clock, acks_kept=2)
+        ids = [f"00000000-0000-4000-8000-00000000000{i}" for i in range(3)]
+        first = control.handle(stop_cmd(1, id=ids[0]))
+        for cmd_id in ids[1:]:
+            control.handle(stop_cmd(1, id=cmd_id))
+        again = control.handle(stop_cmd(1, id=ids[0]))
+        assert again[0]["seq"] != first[0]["seq"]
+
+
 class TestDuration:
     def test_ends_once_elapsed(self, control, clock):
         control.handle(start_cmd(dur=10))
