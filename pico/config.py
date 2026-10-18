@@ -383,3 +383,8 @@ def flush_policy(uplink_up: bool) -> tuple:
 # enough: sys.modules still holds it, and with it every global of devices.py.
 _devices = None
 sys.modules.pop("devices", None)
+
+# LEDs
+LED_NIR_PIN = 16
+LED_BLUE_PIN = 15
+LED_VIS_PIN = 14
