@@ -3,6 +3,7 @@ Wi-Fi helper supporting multiple known networks.
 """
 
 import json
+import socket
 import sys
 import time
 
@@ -137,10 +138,10 @@ def resolve_broker(wlan, net: dict) -> str:
         addr = prefix + str(host)
         if addr == own_ip:
             continue
-        sock = socket.socket()  # noqa: F821
+        sock = socket.socket()
         sock.settimeout(config.MQTT_BROKER_PROBE_TIMEOUT)
         try:
-            sock.connect(socket.getaddrinfo(addr, config.MQTT_PORT)[0][-1])  # noqa: F821
+            sock.connect(socket.getaddrinfo(addr, config.MQTT_PORT)[0][-1])
             return addr
         except OSError:
             continue
