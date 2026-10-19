@@ -217,3 +217,41 @@ def test_without_networks_nothing_is_tried(wlan, ticks):
     run(link, ticks, 100_000, step=1_000)
     assert wlan.joins == []
     assert not link.up()
+
+
+# ---------------------------------------------------------------------
+# The boot scan
+# ---------------------------------------------------------------------
+
+
+class ScanningWlan:
+    """Only what _candidates asks of the interface: a scan result."""
+
+    def __init__(self, results):
+        self._results = results
+
+    def scan(self):
+        return self._results
+
+
+def test_candidates_orders_visible_networks_by_signal():
+    wlan = ScanningWlan(
+        [
+            (b"hotspot", b"", 1, -70, 0, False),
+            (b"home", b"", 6, -40, 0, False),
+            (b"home", b"", 11, -60, 0, False),
+        ]
+    )
+    assert wifi._candidates(wlan, [HOME, HOTSPOT]) == [HOME, HOTSPOT]
+    assert wifi._candidates(wlan, [HOTSPOT, HOME]) == [HOME, HOTSPOT]
+
+
+def test_candidates_skips_a_neighbour_whose_ssid_is_not_utf8():
+    # A Latin-1 name from a router next door; it must not end the boot.
+    wlan = ScanningWlan(
+        [
+            (b"Caf\xe9", b"", 1, -30, 0, False),
+            (b"home", b"", 6, -50, 0, False),
+        ]
+    )
+    assert wifi._candidates(wlan, [HOTSPOT, HOME]) == [HOME, HOTSPOT]

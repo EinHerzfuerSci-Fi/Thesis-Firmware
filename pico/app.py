@@ -32,7 +32,7 @@ import watchdog
 from alarms import Alarms
 from capture import Cycle
 from config import BOOT_COUNTER_PATH, RUN_COUNTER_PATH
-from counters import FlashCounter
+from counters import CounterError, FatalCounterError, FlashCounter
 from datenspec_const import (
     F_DHT22,
     F_DS18B20,
@@ -240,14 +240,24 @@ def watch() -> tuple:
 # sends nothing until the loop services it with a link up.
 reporter = ErrorReporter()
 ntp = NtpClient(on_error=reporter)
-records.init(
-    config.DEVICE_ID,
-    version.FW_VERSION,
-    FlashCounter(BOOT_COUNTER_PATH, critical=True).next(),
-    unix_s=ntp.unix_s,
-)
 
+# A boot value that could not be written to flash is still used: the boot
+# must not fail for it, and the err record below says the value is not
+# secured. One that cannot be read at all is fatal, see the supervisor.
+_boot_failure: CounterError | None = None
+try:
+    _boot = FlashCounter(BOOT_COUNTER_PATH, critical=True).next()
+except CounterError as e:
+    if isinstance(e, FatalCounterError) or e.value is None:
+        raise
+    _boot, _boot_failure = e.value, e
+records.init(config.DEVICE_ID, version.FW_VERSION, _boot, unix_s=ntp.unix_s)
+
+# The reporter is attached before the mount, so a card that is missing at
+# boot gets its err record (into the flash buffer) rather than a print the
+# later identical failures are then deduplicated against.
 store = Storage(on_error=reporter)
+reporter.attach(store)
 store.mount()
 
 
@@ -301,6 +311,13 @@ link = wifi.Link(wlan, net, on_join=_joined, on_error=reporter)
 link_up = link.up
 uplink = MQTT_Handler(broker=broker, on_error=reporter, link_up=link_up)
 reporter.attach(store, uplink)
+if _boot_failure is not None:
+    reporter(
+        "counters",
+        "boot counter not secured: " + _boot_failure.reason,
+        _boot_failure.code,
+        None,
+    )
 
 
 def emit(built: list) -> None:
@@ -387,6 +404,8 @@ log.log(
 )
 if wifi_failure is not None:
     log.log(LVL_WARN, "wifi", wifi_failure)
+if config.MQTT_ENABLED and not config.MQTT_PASSWORD:
+    log.log(LVL_WARN, "mqtt", "no mqtt_password in secrets.json")
 if len(temperature_bus.sensors) != 1:
     log.log(
         LVL_WARN,

@@ -19,6 +19,7 @@ import json
 import os
 import time
 
+import watchdog
 from config import (
     LOG_BUFFER_BYTES,
     LOG_BUFFER_RECORDS,
@@ -708,6 +709,9 @@ class Storage:
                 if line:
                     self._write_bytes(line)
                     self._rotate_if_needed()
+                    # A full half is tens of kB at a few MHz of SPI, longer
+                    # than the watchdog allows between two feeds.
+                    watchdog.feed()
         finally:
             try:
                 f.close()
@@ -801,6 +805,7 @@ class Storage:
                 self._write_line(line)
                 # A full buffer is larger than one log file.
                 self._rotate_if_needed()
+                watchdog.feed()
             self._flush()
         except OSError as e:
             self._degrade("drain", _code(e))

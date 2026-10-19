@@ -50,7 +50,13 @@ def _candidates(wlan, networks: list) -> list:
     seen = {}
     try:
         for ssid, _bssid, _ch, rssi, _sec, _hidden in wlan.scan():
-            name = ssid.decode()
+            try:
+                name = ssid.decode()
+            except UnicodeError:
+                # A neighbour's SSID is not UTF-8. None of ours is like
+                # that, and it must not end the boot: UnicodeError is a
+                # ValueError, which the OSError below does not cover.
+                continue
             if name and rssi > seen.get(name, -128):
                 seen[name] = rssi
     except OSError:

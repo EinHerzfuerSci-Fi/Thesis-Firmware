@@ -160,3 +160,15 @@ def test_leds_off_survives_a_failing_pin(monkeypatch):
 
     monkeypatch.setattr(machine, "Pin", broken)
     supervisor.leds_off()
+
+
+def test_unreadable_boot_counter_halts_without_reset(monkeypatch, board):
+    from counters import FatalCounterError
+
+    def run():
+        raise FatalCounterError("read failed", 5)
+
+    _app(monkeypatch, run)
+    supervisor.main()
+    assert isinstance(board.printed[0], FatalCounterError)
+    assert board.resets == []

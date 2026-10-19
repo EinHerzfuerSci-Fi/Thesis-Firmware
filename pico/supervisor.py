@@ -16,6 +16,10 @@ Three jobs, each one that app cannot do for itself:
   resets. The pause keeps a fault that hits every boot from turning into a
   reset loop that bumps the boot counter in flash every few seconds; the
   watchdog, if it already runs, is fed through it.
+- Halt. One fault a reset cannot clear: a boot counter file that cannot be
+  read (counters.FatalCounterError). Without a boot value no record can be
+  built, and the broken file is still there after a reset, so the board
+  stays in the REPL for reprovisioning instead of looping.
 
 Ctrl-C is not a failure: KeyboardInterrupt goes up to the REPL. With the
 watchdog running the board still resets within its timeout, see
@@ -32,6 +36,7 @@ import machine
 import micropython
 import rp2  # type: ignore[import-untyped]
 import watchdog
+from counters import FatalCounterError
 
 # MicroPython-only; CPython's typeshed, which mypy reads for time, lacks them.
 _ticks_ms = time.ticks_ms  # type: ignore[attr-defined]
@@ -117,6 +122,21 @@ def fatal(e: BaseException, delay_s: int = FATAL_RESET_DELAY_S) -> None:
     machine.reset()
 
 
+def halt(e: BaseException) -> None:
+    """
+    Prints why the board cannot run and leaves it in the REPL, no reset.
+
+    Only for faults a reset would meet again unchanged; the watchdog is not
+    running yet when app's boot fails, so the board really stays up.
+
+    :param e: What ended the boot
+    :return: None
+    """
+    print("supervisor: halted, the board needs reprovisioning")
+    sys.print_exception(e)  # type: ignore[attr-defined]
+    leds_off()
+
+
 def main() -> None:
     """
     Boots app and runs its loop, unless safe mode keeps it from starting.
@@ -134,7 +154,10 @@ def main() -> None:
     except KeyboardInterrupt:
         leds_off()
         raise
-    except Exception as e:  # noqa: BLE001 - every failure ends in a reset
+    except FatalCounterError as e:
+        halt(e)
+        return
+    except Exception as e:  # noqa: BLE001 - every other failure ends in a reset
         fatal(e)
         return
     # run() never returns; if it does, the board is not measuring either.

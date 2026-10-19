@@ -14,6 +14,7 @@ would pass as a measurement in the analysis.
 import time
 
 import gain
+import watchdog
 from datenspec_const import (
     F_ASTEP,
     F_ATIME,
@@ -94,6 +95,10 @@ class Cycle:
         captures = []
         dark = None
         for capture in self.profile.captures:
+            # A capture is bounded by LED_MAX_ON_MS plus the read timeout,
+            # the cycle by the sample interval, which may exceed the
+            # watchdog's timeout; so the countdown restarts per capture.
+            watchdog.feed()
             self.leds.wait_done()
             setpoints = self.leds.illuminate(
                 capture.led, capture.settle_ms, capture.on_ms

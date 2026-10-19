@@ -587,7 +587,11 @@ class MQTT_Handler:
             server=self._broker,
             port=config.MQTT_PORT,
             user=self._device_id,
-            password=config.MQTT_PASSWORD or None,
+            # An empty string, never None: umqtt sends the password whenever
+            # a user is set and would fail on len(None) with a TypeError
+            # that reads like a lost connection. An empty password gets the
+            # broker's refusal instead, which is the real answer.
+            password=config.MQTT_PASSWORD,
             keepalive=config.MQTT_KEEPALIVE,
             timeout_s=config.MQTT_SOCKET_TIMEOUT,
             max_msg=config.MQTT_CMD_QUEUE_BYTES,
