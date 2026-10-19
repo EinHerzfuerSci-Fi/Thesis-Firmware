@@ -139,3 +139,25 @@ def test_sensor_that_never_answers_aborts(profile, ticks):
     leds = FakeLeds()
     assert Cycle(leds, FakeSensor(polls=10_000), profile).run() is None
     assert leds.cut
+
+
+def test_abort_reports_through_on_error_after_the_leds_are_cut(profile):
+    leds = FakeLeds()
+    seen = []
+
+    def on_error(reason):
+        seen.append((reason, leds.cut))
+
+    cycle = Cycle(leds, FakeSensor(starts=False), profile, on_error=on_error)
+    assert cycle.run() is None
+    assert len(seen) == 1
+    reason, cut_first = seen[0]
+    assert "sensor did not start" in reason
+    assert cut_first
+
+
+def test_absent_sensor_is_not_an_abort(profile):
+    seen = []
+    cycle = Cycle(FakeLeds(), FakeSensor(present=False), profile, on_error=seen.append)
+    assert cycle.run() is None
+    assert seen == []

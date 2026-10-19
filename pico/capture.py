@@ -58,19 +58,24 @@ class Cycle:
     :ivar gains: The run's gain control, carrying its state across cycles
     """
 
-    def __init__(self, leds: Leds, sensor: TCS3448, profile: Profile) -> None:
+    def __init__(
+        self, leds: Leds, sensor: TCS3448, profile: Profile, on_error=None
+    ) -> None:
         """
         Binds the parts; nothing is touched until run().
 
         :param leds: The LED driver
         :param sensor: The spectral sensor
         :param profile: The run profile
+        :param on_error: Called as on_error(reason) when a cycle aborts, so
+            the failure becomes an err record; None prints it only
         :return: None
         """
         self.leds = leds
         self.sensor = sensor
         self.profile = profile
         self.gains = gain.for_profile(profile)
+        self._on_error = on_error
 
     def run(self, start: int | None = None) -> list | None:
         """
@@ -154,8 +159,14 @@ class Cycle:
         """
         Cuts the LEDs and says why the cycle ended.
 
+        The LEDs go dark first: whatever the report does (card, uplink), the
+        pulse must not outlive the capture it belonged to.
+
         :param reason: What failed
         :return: None
         """
         self.leds.off()
-        print("capture:", reason)
+        if self._on_error is None:
+            print("capture:", reason)
+        else:
+            self._on_error(reason)

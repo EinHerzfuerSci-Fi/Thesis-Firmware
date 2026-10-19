@@ -97,7 +97,7 @@ security_sensor = DHT22()
 
 # Each sensor's problem of the last cycle, so a lasting one is reported once
 # rather than every sample.
-_problems = {"ds18b20": None, "dht22": None}
+_problems = {"ds18b20": None, "dht22": None, "tcs3448": None}
 
 
 def _report(module: str, problem: str | None, code: int = 0) -> None:
@@ -148,10 +148,24 @@ def start_cycle(profile) -> None:
             leds.deinit()
         leds = Leds(pwm_hz=profile.pwm_hz)
         log.log(LVL_DEBUG, MODULE, "leds up", leds.info())
-    cycle = Cycle(leds, spectral_sensor, profile)
+    cycle = Cycle(leds, spectral_sensor, profile, on_error=_capture_failed)
     log.log(
         LVL_DEBUG, MODULE, "profile " + profile.name, {"sequence": profile.sequence}
     )
+
+
+def _capture_failed(reason: str) -> None:
+    """
+    on_error of the capture cycle: one err record per aborted cycle.
+
+    A cycle aborts on a LED gate without settle IRQ or a sensor that stops
+    answering mid-capture. The sensor's absence after that is reported by
+    sample() through _report, so this is only the moment it happened.
+
+    :param reason: What the cycle says failed
+    :return: None
+    """
+    reporter("tcs3448", "capture: " + reason, 0, None)
 
 
 def sample() -> tuple:
@@ -161,7 +175,9 @@ def sample() -> tuple:
     The conversion is started rather than awaited so the wait can carry other
     work later; at 12 bit it is 750 ms of otherwise idle time. An empty bus is
     rescanned here, which is what recovers a sensor that was absent at boot or
-    lost its line in between.
+    lost its line in between. The spectral sensor is probed again the same
+    way: a transient I2C failure marks it absent, and without this it would
+    stay absent until the next boot.
 
     The record's up is taken where the captures start, with the ticks their
     dt counts from, so the data spec's "dt relative to up" holds.
@@ -171,6 +187,9 @@ def sample() -> tuple:
     """
     if not temperature_bus.sensors:
         temperature_bus.scan()
+    if not spectral_sensor.present:
+        spectral_sensor.probe()
+    _report("tcs3448", None if spectral_sensor.present else "TCS3448 not answering")
 
     # False on an empty or failing bus: then no conversion will ever be
     # ready, and waiting for one would never end.
