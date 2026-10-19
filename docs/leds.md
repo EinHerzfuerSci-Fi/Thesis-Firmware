@@ -99,7 +99,21 @@ Beim Laden wird geprüft, sonst gibt es einen `ProfileError` und keinen Run:
 - mittlerer Duty je LED über das Abtastintervall unter `LED_MAX_MEAN_DUTY`,
   für die 3 W LED 20 %, was ein nackter Star ohne Kühlkörper verträgt,
 - alle Captures zusammen kürzer als das Abtastintervall,
-- kein `settle_ms` oder `on_ms` in einem einzelnen Capture.
+- kein `settle_ms` oder `on_ms` in einem einzelnen Capture,
+- mit `"steady": true` ein beleuchtetes letztes Capture, dessen LEDs für
+  Dauerbetrieb zugelassen sind (`LED_MAX_MEAN_DUTY` 1.0); die Zeit bis zum
+  nächsten Zyklus zählt in den mittleren Duty.
+
+### Dauerlicht `steady`
+
+Mit `"steady": true` bleiben die LEDs des letzten Captures nach dem Zyklus an,
+bis das erste Capture des nächsten Zyklus sie abschaltet. `test_blue` und
+`test_nir` (dark, dann die LED) leuchten so durchgehend und sind nur für das
+dark-Capture aus. `Leds.sustain()` hängt dafür einen Puls von einem
+Abtastintervall Länge hinter den des Captures; die State Machine beendet ihn
+selbst, falls die Schleife hängt. `illuminate()`, `off()` und das Ende des
+Runs in `app.py` schalten ihn vorher ab. Der `cfg` des Run-Start-Records hat
+kein Feld dafür; nur der Profilname zeigt es.
 
 ## Zyklus `capture.py`
 

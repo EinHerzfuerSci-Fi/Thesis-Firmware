@@ -47,6 +47,7 @@ class FakeLeds:
 
     def __init__(self):
         self.calls = []
+        self.sustained = []
         self.cut = False
 
     def illuminate(self, led, settle_ms, on_ms):
@@ -54,6 +55,9 @@ class FakeLeds:
         return {"nir": 0.0, "blue": 0.0, "vis": 0.0} | {
             k: v for k, v in led.items() if v > 0
         }
+
+    def sustain(self, led, ms):
+        self.sustained.append((dict(led), ms))
 
     def wait_settled(self, timeout_ms):
         return True
@@ -161,3 +165,23 @@ def test_absent_sensor_is_not_an_abort(profile):
     cycle = Cycle(FakeLeds(), FakeSensor(present=False), profile, on_error=seen.append)
     assert cycle.run() is None
     assert seen == []
+
+
+def test_plain_profile_sustains_nothing(profile):
+    leds = FakeLeds()
+    Cycle(leds, FakeSensor(), profile).run()
+    assert leds.sustained == []
+
+
+def test_steady_profile_keeps_the_last_led_on_for_an_interval():
+    leds = FakeLeds()
+    result = Cycle(leds, FakeSensor(), Profile.load("test_blue")).run()
+    assert [c["ill"] for c in result] == ["dark", "blue"]
+    assert leds.sustained == [({"nir": 0.0, "blue": 1.0, "vis": 0.0}, 5000)]
+
+
+def test_aborted_steady_cycle_sustains_nothing():
+    leds = FakeLeds()
+    Cycle(leds, FakeSensor(starts=False), Profile.load("test_nir")).run()
+    assert leds.sustained == []
+    assert leds.cut

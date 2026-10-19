@@ -161,7 +161,8 @@ in [`pico/profiles.py`](pico/profiles.py):
 | `standard` | default: dark, nir, blue, vis at full duty, fixed gain |
 | `dimmed` | PWM check: nir and blue at 0.5, vis at 0.2 |
 | `agc_ams`, `agc_dark` | the gain strategies compared in the thesis, see [docs/gain.md](docs/gain.md) |
-| `test_dark`, `test_blue`, `test_nir` | single-illumination tests |
+| `test_dark` | stray light only, every LED off |
+| `test_blue`, `test_nir` | single-LED tests; the LED stays on between cycles (`steady`), off only for the dark capture |
 
 ### Topics
 

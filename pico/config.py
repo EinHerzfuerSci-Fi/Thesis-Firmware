@@ -430,7 +430,8 @@ LED_ON_MS = 200
 # Thermal limits per LED, checked against the profile at load time. on bounds
 # a single pulse, settle included; duty bounds the mean over the sample
 # interval, which is what a bare star board without heatsink tolerates for
-# the 3 W LED.
+# the 3 W LED. A LED with a duty limit of 1.0 is rated for continuous duty,
+# which a steady profile needs, as its light stays on past any pulse limit.
 LED_MAX_ON_MS = {"nir": 2000, "blue": 2000, "vis": 1000}
 LED_MAX_MEAN_DUTY = {"nir": 1.0, "blue": 1.0, "vis": 0.2}
 

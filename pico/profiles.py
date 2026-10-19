@@ -188,11 +188,14 @@ PROFILES = {
     },
     # What arrives under the blue LED, at standard's blue settings. The dark
     # capture every profile needs comes first, the stray light to subtract.
+    # steady: the blue LED stays on between cycles, off only for the dark
+    # capture, so the light can be seen and aligned during the test.
     "test_blue": {
         "sample_interval_s": 5,
         "pwm_hz": 10000,
         "settle_ms": 20,
         "on_ms": 200,
+        "steady": True,
         "gain_control": {"mode": "fixed", "stages": None},
         "captures": [
             {
@@ -212,12 +215,13 @@ PROFILES = {
         ],
     },
     # What arrives under the NIR LED, at standard's nir settings, with the
-    # dark capture first as in test_blue.
+    # dark capture first and the LED steady between cycles as in test_blue.
     "test_nir": {
         "sample_interval_s": 5,
         "pwm_hz": 10000,
         "settle_ms": 20,
         "on_ms": 200,
+        "steady": True,
         "gain_control": {"mode": "fixed", "stages": None},
         "captures": [
             {

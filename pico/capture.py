@@ -3,7 +3,8 @@ One measurement cycle of the spectral sensor under the profile's illuminations.
 
 For every capture of the profile: light the LEDs, wait for the PIO's settle
 IRQ, start the sensor, wait out its exposure, read, and wait for the LEDs
-to switch off before the next one. The result is the tcs3448 list of a data
+to switch off before the next one. A steady profile keeps the last
+capture's LEDs on until the next cycle begins. The result is the tcs3448 list of a data
 record. The gain of each capture comes from the profile's gain control (see
 gain.py), which sees every capture of the cycle in turn, the dark one first
 when it predicts from it. Any failure along the way cuts the LEDs and gives
@@ -138,6 +139,11 @@ class Cycle:
                 dark = captured
             captures.append(captured)
 
+        if self.profile.steady:
+            # The last capture's LEDs stay on until the next cycle's first
+            # capture cuts them; past the interval the PIO ends them itself.
+            last = self.profile.captures[-1]
+            self.leds.sustain(last.led, self.profile.sample_interval_ms)
         self.leds.wait_done()
         return captures
 

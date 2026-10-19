@@ -145,6 +145,9 @@ def start_cycle(profile) -> None:
     global leds, cycle
     if leds is None or leds.pwm_hz != profile.pwm_hz:
         if leds is not None:
+            # deinit() stops the state machines where they are, which may be
+            # a steady light of the run before.
+            _leds_off()
             leds.deinit()
         leds = Leds(pwm_hz=profile.pwm_hz)
         log.log(LVL_DEBUG, MODULE, "leds up", leds.info())
@@ -152,6 +155,21 @@ def start_cycle(profile) -> None:
     log.log(
         LVL_DEBUG, MODULE, "profile " + profile.name, {"sequence": profile.sequence}
     )
+
+
+def end_cycle() -> None:
+    """
+    Drops the cycle of a run that has ended and darkens its LEDs.
+
+    A steady profile leaves a LED on between cycles, which must not outlast
+    its run.
+
+    :return: None
+    """
+    global cycle
+    if cycle is not None:
+        _leds_off()
+        cycle = None
 
 
 def _capture_failed(reason: str) -> None:
@@ -557,6 +575,7 @@ def run() -> None:
                     abort(e)
                 interval_ms = profile.sample_interval_ms
             else:
+                end_cycle()
                 dht22_field, up_ms = watch()
                 emit(alarms.check(dht22_field, None, up_ms))
                 interval_ms = config.SAMPLE_INTERVAL * 1000

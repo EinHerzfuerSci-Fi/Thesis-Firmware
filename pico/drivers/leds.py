@@ -373,6 +373,7 @@ class Leds:
         for led_id, pin_id in pins.items():
             self._channels[led_id] = LedChannel(led_id, pin_id, sm_ids[led_id], pio_hz)
         self._lit: list = []
+        self._steady: list = []
         self._settle_at = None
         self._done_at = None
 
@@ -386,7 +387,8 @@ class Leds:
 
         Returns at once. Call wait_settled() before starting the sensor and
         wait_done() before the next illumination, so captures never overlap
-        and a dark capture really is dark.
+        and a dark capture really is dark. A steady light left on by
+        sustain() is cut first, for the same reason.
 
         :param led: Duty cycle setpoint per LED ID; missing IDs count as 0
         :param settle_ms: LED on time before the IRQ
@@ -397,6 +399,9 @@ class Leds:
         """
         settle = phase_word(settle_ms, self.pwm_hz)
         hold = phase_word(on_ms, self.pwm_hz)
+        for channel in self._steady:
+            channel.off()
+        self._steady = []
 
         setpoints = {}
         lit = []
@@ -415,6 +420,32 @@ class Leds:
         self._settle_at = _ticks_add(now, settle_ms)
         self._done_at = _ticks_add(now, settle_ms + on_ms)
         return setpoints
+
+    def sustain(self, led: dict, ms: int) -> None:
+        """
+        Keeps LEDs on after the running capture, for a steady profile.
+
+        The pulse is queued behind the capture's, whose last FIFO word the
+        state machine took at the settle IRQ, so the three words fit and the
+        pin goes over with a few PIO cycles low. Returns at once and leaves
+        wait_done() bound to the capture. The state machine switches the
+        LED off after ms on its own, so a loop that stops cannot leave it on;
+        the next illuminate() or off() cuts it before that.
+
+        :param led: Duty cycle setpoint per LED ID; missing IDs count as 0
+        :param ms: Longest time the LEDs stay on
+        :return: None
+        :raises ValueError: If ms is shorter than one PWM period
+        """
+        hold = phase_word(ms, self.pwm_hz)
+        for led_id, channel in self._channels.items():
+            duty = led.get(led_id, 0)
+            if duty <= 0:
+                continue
+            period, _ = pwm_word(duty, self._period)
+            # A settle phase of one period; nothing waits for its IRQ.
+            channel.pulse(period, 0, hold)
+            self._steady.append(channel)
 
     def wait_settled(self, timeout_ms: int) -> bool:
         """
@@ -464,6 +495,7 @@ class Leds:
         for channel in self._channels.values():
             channel.off()
         self._lit = []
+        self._steady = []
         self._settle_at = None
         self._done_at = None
 
