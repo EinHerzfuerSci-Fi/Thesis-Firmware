@@ -23,6 +23,21 @@ def check(record: dict) -> None:
     parse_record(json.dumps(record), forbid_extra=True)
 
 
+def thesis_alarms() -> list:
+    """
+    The three alarms of the data spec with the thresholds these tests use.
+
+    Explicit rather than default_alarms(): the defaults come from config,
+    which a device override or a retuned threshold changes, and the values
+    asserted below must not move with them.
+    """
+    return [
+        Alarm("temp_high", "t", 42.0, 1.0, above=True),
+        Alarm("temp_low", "t", 2.0, 1.0, above=False),
+        Alarm("humidity_high", "rh", 0.30, 0.03, above=True),
+    ]
+
+
 def air(t=20.0, rh=0.2) -> dict:
     return {"t": t, "rh": rh}
 
@@ -62,7 +77,7 @@ class TestAlarm:
 
 class TestAlarms:
     def test_outside_a_run_the_alert_has_no_ref_seq(self, builder):
-        alarms = Alarms(builder=builder)
+        alarms = Alarms(thesis_alarms(), builder=builder)
         (record,) = alarms.check(air(rh=0.35), None, up_ms=5000)
         assert record["k"] == "alert"
         assert record["run"] is None
@@ -80,7 +95,7 @@ class TestAlarms:
         data = builder.build(
             "data", {"m": {"ds18b20": None, "dht22": air(t=1.0), "tcs3448": None}}
         )
-        alarms = Alarms(builder=builder)
+        alarms = Alarms(thesis_alarms(), builder=builder)
         (record,) = alarms.check(air(t=1.0), data["seq"])
         assert record["run"] == 7
         assert record["ref_seq"] == data["seq"]
@@ -89,7 +104,7 @@ class TestAlarms:
         check(record)
 
     def test_state_carries_from_outside_into_a_run(self, builder):
-        alarms = Alarms(builder=builder)
+        alarms = Alarms(thesis_alarms(), builder=builder)
         alarms.check(air(t=45.0), None)
         builder.start_run(8)
         assert alarms.check(air(t=44.0), 0) == []  # still raised, no repeat
@@ -99,7 +114,7 @@ class TestAlarms:
         check(record)
 
     def test_one_reading_can_move_several_alarms(self, builder):
-        alarms = Alarms(builder=builder)
+        alarms = Alarms(thesis_alarms(), builder=builder)
         built = alarms.check(air(t=45.0, rh=0.5), None)
         assert [r["id"] for r in built] == ["temp_high", "humidity_high"]
         assert alarms.raised == ["temp_high", "humidity_high"]
@@ -108,9 +123,9 @@ class TestAlarms:
             check(record)
 
     def test_failed_sensor_builds_nothing(self, builder):
-        alarms = Alarms(builder=builder)
+        alarms = Alarms(thesis_alarms(), builder=builder)
         assert alarms.check(None, None) == []
         assert alarms.check({"t": None, "rh": None}, None) == []
 
     def test_normal_air_builds_nothing(self, builder):
-        assert Alarms(builder=builder).check(air(), None) == []
+        assert Alarms(thesis_alarms(), builder=builder).check(air(), None) == []

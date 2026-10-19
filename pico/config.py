@@ -272,7 +272,7 @@ MQTT_PING_MARGIN = 0.5
 
 # Thresholds on the DHT22, the alert's src (see alarms.py); watched inside
 # and outside runs. Humidity is a fraction like m.dht22.rh: 1.0 is 100 %.
-ALERT_HUMIDITY_HIGH = _device("ALERT_HUMIDITY_HIGH", 0.30)  # fraction
+ALERT_HUMIDITY_HIGH = _device("ALERT_HUMIDITY_HIGH", 0.85)  # fraction
 ALERT_TEMPERATURE_HIGH = _device("ALERT_TEMPERATURE_HIGH", 42.0)  # °C
 ALERT_TEMPERATURE_LOW = _device("ALERT_TEMPERATURE_LOW", 2.0)  # °C
 
