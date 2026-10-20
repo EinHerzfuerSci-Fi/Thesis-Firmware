@@ -6,5 +6,6 @@
       <excludeFolder url="file://$MODULE_DIR$/Thesis-Datenspec/.venv" />
     </content>
     <orderEntry type="sourceFolder" forTests="false" />
+    <orderEntry type="library" name="MicroPythonToolsStubs" level="project" />
   </component>
 </module>

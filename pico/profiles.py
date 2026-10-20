@@ -240,4 +240,61 @@ PROFILES = {
             },
         ],
     },
+    "test_nir_strong": {
+        "sample_interval_s": 30,
+        "pwm_hz": 10000,
+        "settle_ms": 60,
+        "on_ms": 1000,
+        "steady": True,
+        "gain_control": {"mode": "fixed", "stages": None},
+        "captures": [
+            {
+                "ill": "dark",
+                "led": {"nir": 0.0, "blue": 0.0, "vis": 0.0},
+                "gain": 11,
+                "atime": 29,
+                "astep": 1999,
+            },
+            {
+                "ill": "nir",
+                "led": {"nir": 1.0, "blue": 0.0, "vis": 0.0},
+                "gain": 11,
+                "atime": 29,
+                "astep": 1999,
+            },
+        ],
+    },
+    "test_strong": {
+        "sample_interval_s": 30,
+        "pwm_hz": 10000,
+        "settle_ms": 100,
+        "on_ms": 500,
+        "steady": True,
+        "gain_control": {"mode": "fixed", "stages": None},
+        "captures": [
+            {
+                "ill": "dark",
+                "led": {"nir": 0.0, "blue": 0.0, "vis": 0.0},
+                "gain": 11,
+                "atime": 29,
+                "astep": 999,
+            },
+            {
+                "ill": "nir",
+                "led": {"nir": 1.0, "blue": 0.0, "vis": 0.0},
+                "gain": 11,
+                "atime": 29,
+                "astep": 999,
+            },
+            {
+                "ill": "blue",
+                "led": {"nir": 0.0, "blue": 1.0, "vis": 0.0},
+                "gain": 11,
+                "atime": 29,
+                "astep": 999,
+            },
+        ],
+    },
 }
+
+
