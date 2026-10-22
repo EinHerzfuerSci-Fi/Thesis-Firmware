@@ -7,16 +7,21 @@ Steps, each one checked before the next:
  2. configs/devices/<name>.py through check_devices
  3. into BOOTSEL with mpremote, then the image with picotool (written and
     read back); without picotool it is copied onto the RP2350 drive
- 4. code left on the filesystem is deleted: *.py and *.mpy anywhere except
+ 4. the watchdog is held: the image's app arms one that cannot be stopped,
+    and a provisioning step that takes longer than its timeout would reset
+    the device halfway through a copy. A timer on the device feeds it until
+    the last step, see HOLD_SCRIPT.
+ 5. code left on the filesystem is deleted: *.py and *.mpy anywhere except
     /devices.py. The filesystem comes before .frozen on sys.path, so a stale
     storage.py from a dev upload would silently replace the frozen one.
     Counters, buffers and secrets.json are not code and stay. With
     --no-firmware nothing is deleted: a device with code beyond main.py and
     devices.py is refused instead, because on a dev device those files are
     the firmware.
- 5. main.py, devices.py and secrets.json are written
- 6. FW_VERSION and the chip ID are read back and checked, then the device
-    is reset and one line is appended to configs/flash-log.csv
+ 6. main.py, devices.py and secrets.json are written
+ 7. FW_VERSION and the chip ID are read back and checked, then the device
+    is reset and one line is appended to configs/flash-log.csv. A failure
+    after step 4 resets the device as well, so it never stays held.
 
 --fresh erases the whole flash first, filesystem included. That is right for
 a new device only: it also resets the boot and run counters, so (dev, boot)
@@ -77,6 +82,34 @@ def _clean(path, keep, skip):
 print(repr(_clean(ROOT, KEEP, SKIP)))
 """
 
+# Holds the watchdog for the provisioning steps. app arms machine.WDT, which
+# cannot be stopped; interrupted for provisioning, nothing feeds it and the
+# board resets within WATCHDOG_MS, possibly in the middle of a copy. On rp2
+# creating WDT again takes over the running one (and starts one if none
+# runs), so this feeds it from a timer, independent of app's own object.
+# The hold expires after HOLD_MS: if the host goes away halfway, the board
+# still resets and boots normally. The final hard reset ends it otherwise.
+# The callback allocates nothing, so it also works as a hard IRQ.
+HOLD_SCRIPT = """
+import time
+from machine import Timer, WDT
+
+_hold_until = time.ticks_add(time.ticks_ms(), HOLD_MS)
+_hold_feed = WDT(timeout=WDT_MS).feed
+
+def _hold_tick(t):
+    if time.ticks_diff(_hold_until, time.ticks_ms()) > 0:
+        _hold_feed()
+
+_hold_timer = Timer(period=1000, callback=_hold_tick)
+print(repr(True))
+"""
+
+# Longest timeout the rp2 port accepts, so the hold tolerates a late tick.
+HOLD_WDT_MS = 8388
+# Upper bound on a whole provisioning run; the steps take some 20 s.
+HOLD_MS = 120_000
+
 # Read back after provisioning. Importing config runs devices.py on the
 # device, so a broken file shows up here and not at the next boot.
 VERIFY_SCRIPT = """
@@ -102,6 +135,18 @@ def clean_script(
     skip = tuple(root + p for p in skip)
     header = f"ROOT = {root!r}\nKEEP = {keep!r}\nSKIP = {skip!r}\nDRY = {dry!r}\n"
     return header + CLEAN_SCRIPT
+
+
+def hold_script(hold_ms: int = HOLD_MS, wdt_ms: int = HOLD_WDT_MS) -> str:
+    """
+    Returns the device-side watchdog hold with its parameters filled in.
+
+    :param hold_ms: How long the timer keeps feeding
+    :param wdt_ms: Watchdog timeout set while holding
+    :return: Source for mpremote exec
+    :rtype: str
+    """
+    return f"HOLD_MS = {hold_ms!r}\nWDT_MS = {wdt_ms!r}\n" + HOLD_SCRIPT
 
 
 def latest_image() -> Path:
@@ -138,7 +183,14 @@ def load_record(uf2: Path) -> dict:
 
 
 class Device:
-    """mpremote and picotool calls against one Pico."""
+    """
+    mpremote and picotool calls against one Pico.
+
+    mpremote up to 1.28 soft-resets the device on the first command of every
+    invocation, which would end the watchdog hold along with every other
+    Python object. Once held, every call therefore starts with resume, which
+    skips that reset; newer versions never reset and accept resume anyway.
+    """
 
     def __init__(self, port: str | None) -> None:
         """
@@ -147,6 +199,11 @@ class Device:
         :param port: Serial port, or None for mpremote's auto detection
         """
         self._connect = ["connect", port] if port else []
+        self.held = False
+
+    def _argv(self, *args: str) -> list:
+        resume = ["resume"] if self.held else []
+        return [sys.executable, "-m", "mpremote", *self._connect, *resume, *args]
 
     def mpremote(self, *args: str, check: bool = True) -> str:
         """
@@ -157,11 +214,7 @@ class Device:
         :return: What mpremote printed
         :rtype: str
         """
-        result = subprocess.run(
-            [sys.executable, "-m", "mpremote", *self._connect, *args],
-            capture_output=True,
-            text=True,
-        )
+        result = subprocess.run(self._argv(*args), capture_output=True, text=True)
         if check and result.returncode:
             raise SystemExit(f"mpremote {' '.join(args)} failed:\n{result.stderr}")
         return result.stdout
@@ -176,22 +229,30 @@ class Device:
         out = self.mpremote("exec", source).strip().splitlines()
         return ast.literal_eval(out[-1])
 
-    def wait_serial(self, timeout_s: float = 30) -> None:
+    def hold(self, timeout_s: float = 30) -> None:
         """
-        Waits until MicroPython answers on the serial port again.
+        Waits for MicroPython on the serial port and holds the watchdog.
 
-        :param timeout_s: Seconds before giving up
+        The soft reset first clears whatever app left on the heap; in raw
+        REPL it does not run main.py, so app stays stopped. Polling with the
+        hold itself leaves no gap in which an armed watchdog goes unfed.
+
+        :param timeout_s: Seconds to wait for the device to answer
         :raises SystemExit: If the device does not come back
         """
+        argv = self._argv("soft-reset", "exec", hold_script())
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
-            if not subprocess.run(
-                [sys.executable, "-m", "mpremote", *self._connect, "exec", "pass"],
-                capture_output=True,
-            ).returncode:
+            if not subprocess.run(argv, capture_output=True).returncode:
+                self.held = True
                 return
             time.sleep(1)
         raise SystemExit("the device did not come back on the serial port")
+
+    def reset(self) -> None:
+        """Hard-resets the device, which also ends the hold and the watchdog."""
+        self.mpremote("reset", check=False)
+        self.held = False
 
 
 def _wait_for(ready, what: str, timeout_s: float = 15):
@@ -236,7 +297,6 @@ def write_image(device: Device, uf2: Path, fresh: bool) -> None:
         )
         # The bootrom reboots into the image once the copy is complete.
         shutil.copyfile(uf2, drive / uf2.name)
-    device.wait_serial()
 
 
 def append_log(row: dict, path: Path = FLASH_LOG) -> None:
@@ -289,7 +349,49 @@ def main(argv: list) -> int:
         print(f"writing {uf2.name}")
         write_image(device, uf2, args.fresh)
 
-    if args.no_firmware:
+    device.hold()
+    try:
+        fw, dev = provision(device, devices_file, secrets, record, args.no_firmware)
+    finally:
+        device.reset()
+
+    append_log(
+        {
+            "utc": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
+            "device": args.device,
+            "dev": dev,
+            "fw": fw,
+            "sha256": record["sha256"] if record else "",
+            "fresh": int(args.fresh),
+        }
+    )
+    print(f"{args.device} ({dev}) runs {fw}")
+    return 0
+
+
+def provision(
+    device: Device,
+    devices_file: Path,
+    secrets: Path | None,
+    record: dict | None,
+    no_firmware: bool,
+) -> tuple:
+    """
+    Cleans the filesystem, writes the files and checks the result.
+
+    Runs while the watchdog is held; main() resets the device afterwards,
+    also when this raises.
+
+    :param device: Held target device
+    :param devices_file: configs/devices/<name>.py to write as devices.py
+    :param secrets: secrets.json to write, or None to keep the device's
+    :param record: Build record of the image just written, None without one
+    :param no_firmware: Only provision, refuse a device with code on it
+    :return: Firmware version and chip ID read back from the device
+    :rtype: tuple
+    :raises SystemExit: If a check fails
+    """
+    if no_firmware:
         # Without a new image the code may be all the device has: a dev
         # device runs the official image with the firmware as files. Only a
         # production device, with nothing but main.py and devices.py, is
@@ -316,20 +418,7 @@ def main(argv: list) -> int:
         raise SystemExit(f"unexpected code on the filesystem: {stray}")
     if "secrets.json" not in listing:
         print("warning: no secrets.json on the device, it will not join Wi-Fi")
-    device.mpremote("reset")
-
-    append_log(
-        {
-            "utc": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
-            "device": args.device,
-            "dev": dev,
-            "fw": fw,
-            "sha256": record["sha256"] if record else "",
-            "fresh": int(args.fresh),
-        }
-    )
-    print(f"{args.device} ({dev}) runs {fw}")
-    return 0
+    return fw, dev
 
 
 if __name__ == "__main__":

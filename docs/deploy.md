@@ -117,6 +117,7 @@ uv run python tools/flash.py --device <name> --secrets <pfad>
 | Image | SHA256 gegen die `.json` aus dem Build |
 | `configs/devices/<name>.py` | `check_devices`: nur Literale mit passendem Typ |
 | Schreiben | `mpremote bootloader`, `picotool load -v -x` (schreiben und zurücklesen) |
+| Watchdog halten | ein Timer auf dem Gerät füttert den Watchdog bis zum Ende, höchstens 2 min |
 | Aufräumen | alle `*.py`/`*.mpy` vom Dateisystem außer `/devices.py`; `/sd` wird nicht betreten |
 | Aufspielen | `main.py`, `devices.py`, `secrets.json` |
 | Zurücklesen | `FW_VERSION` gleich dem Build, außer `main.py` und `devices.py` kein Code |
@@ -126,6 +127,19 @@ Das Aufräumen ist nötig, weil auf rp2 `sys.path` mit `''` vor `.frozen`
 beginnt: Eine alte `storage.py` aus einem Dev-Upload würde die eingefrorene
 ohne Warnung ersetzen. Zähler, Puffer und `secrets.json` sind keine Codedateien
 und bleiben erhalten.
+
+**Watchdog:** Das Image startet `app`, und `app` startet den Watchdog
+(`WATCHDOG_MS`, Standard 8 s), der sich nicht mehr anhalten lässt. Unterbricht
+`flash.py` die App, füttert ihn niemand, und das Gerät setzte sich mitten im
+Kopieren zurück. Deshalb übernimmt `flash.py` ihn als Erstes: Ein `machine.WDT`
+mit 8,388 s (das Maximum auf rp2) und ein `machine.Timer`, der ihn jede Sekunde
+füttert. Dazu kommt ein Soft-Reset für einen leeren Heap, der im Raw-REPL
+`main.py` nicht startet. Danach läuft jeder `mpremote`-Aufruf mit `resume`,
+weil `mpremote` bis 1.28 sonst bei jedem Aufruf einen Soft-Reset macht, der
+den Timer beendet. Am Ende, auch nach einem Fehler, setzt ein Hard-Reset das
+Gerät zurück, was Timer und Watchdog beendet. Bricht der Laptop mittendrin
+weg, endet das Füttern nach 2 min von selbst, und der Watchdog startet das
+Gerät neu.
 
 `--fresh` löscht den ganzen Flash vorher, Dateisystem eingeschlossen. Das ist
 nur für ein neues Gerät richtig, denn es setzt auch die Boot- und Run-Zähler
@@ -174,6 +188,7 @@ die LED-Pins auf low und wartet dann 1 s auf BOOTSEL:
   Ein Build mit v1.29.0 und GCC 15.3 lief mit einem temporären Checkout
   durch; ein Image aus `build_fw.py` ist noch nicht geflasht.
 - **Auf dem Gerät noch nicht geprüft:** Ablauf von `flash.py` mit und ohne
-  `picotool`, und dass `mpremote exec` eine laufende `app` zuverlässig
-  unterbricht. Ebenso der Safe-Mode über BOOTSEL auf dem Pico 2 W und der
+  `picotool`, dass `mpremote exec` eine laufende `app` zuverlässig
+  unterbricht, und dass das Halten des Watchdogs mit `machine.WDT` und
+  `machine.Timer` auf dem RP2350 wie beschrieben wirkt. Ebenso der Safe-Mode über BOOTSEL auf dem Pico 2 W und der
   Watchdog-Reset (`reset_cause` `WDT_RESET` im nächsten info).
