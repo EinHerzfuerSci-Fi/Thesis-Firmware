@@ -195,6 +195,10 @@ cython_debug/
 # dirty and tools/build_fw.py from building.
 .idea/micropython-tools-settings.xml
 
+# Per machine as well: the JSON Assistant plugin's history of edited JSON,
+# written and removed by the plugin on its own.
+.idea/json_assistant_history.xml
+
 # Abstra
 #   Abstra is an AI-powered process automation framework.
 #   Ignore directories containing user credentials, local state, and settings.
