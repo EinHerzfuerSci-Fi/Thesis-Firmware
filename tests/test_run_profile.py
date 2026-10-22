@@ -271,6 +271,9 @@ class TestInfoProfiles:
                 "test_blue",
                 "test_dark",
                 "test_nir",
+                "test_nir_long",
+                "test_nir_strong",
+                "test_strong",
             ],
             "default": "standard",
         }

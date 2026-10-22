@@ -264,6 +264,36 @@ PROFILES = {
             },
         ],
     },
+    # test_nir_strong with the longest integration the 2000 ms NIR pulse limit
+    # allows: 30 x 7700 steps are 642 ms per SMUX cycle, 1927 ms exposure in
+    # the 18 channel mode, 3.85 times test_nir_strong's counts. The step
+    # product is above the 65535 count full scale, so a channel that sees
+    # real light clips and sets sat; meant for a dark enclosure where only
+    # the NIR LED reaches the sensor.
+    "test_nir_long": {
+        "sample_interval_s": 5,
+        "pwm_hz": 10000,
+        "settle_ms": 50,
+        "on_ms": 1940,
+        "steady": True,
+        "gain_control": {"mode": "fixed", "stages": None},
+        "captures": [
+            {
+                "ill": "dark",
+                "led": {"nir": 0.0, "blue": 0.0, "vis": 0.0},
+                "gain": 11,
+                "atime": 29,
+                "astep": 7699,
+            },
+            {
+                "ill": "nir",
+                "led": {"nir": 1.0, "blue": 0.0, "vis": 0.0},
+                "gain": 11,
+                "atime": 29,
+                "astep": 7699,
+            },
+        ],
+    },
     "test_strong": {
         "sample_interval_s": 30,
         "pwm_hz": 10000,

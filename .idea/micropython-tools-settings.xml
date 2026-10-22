@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="MicroPythonTools">
+    <option name="activeWebReplPresetId" value="bdfa4754-9365-49cb-b7b3-62768b758a05" />
+    <option name="autoClearRepl" value="false" />
+    <option name="backgroundUploadsDownloads" value="true" />
+    <option name="pluginEnabled" value="true" />
+    <option name="portName" value="/dev/cu.usbmodem2101" />
+    <option name="webReplPresets">
+      <map>
+        <entry key="bdfa4754-9365-49cb-b7b3-62768b758a05" value="{&quot;id&quot;:&quot;bdfa4754-9365-49cb-b7b3-62768b758a05&quot;,&quot;name&quot;:&quot;Default&quot;}" />
+      </map>
+    </option>
+    <option name="webReplPresetsMigrated" value="true" />
+  </component>
+</project>
