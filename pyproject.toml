@@ -1,5 +1,7 @@
 [project]
 name = "pico-adventures"
+# The host tooling's own version, not the firmware's: that comes from the
+# git tags v* (see [tool.commitizen] and tools/prepare.py).
 version = "0.1.0"
 description = ""
 authors = [
@@ -20,7 +22,8 @@ dependencies = [
     "mpremote (>=1.28.0,<2.0.0)",
     "pytest (>=9.0.3,<10.0.0)",
     "mypy (>=2.1.0,<3.0.0)",
-    "micropython-rp2-stubs (>=1.28.0.post3,<2.0.0)"
+    "micropython-rp2-stubs (>=1.28.0.post3,<2.0.0)",
+    "commitizen (>=4.19.2,<5.0.0)",
 ]
 
 
@@ -29,6 +32,18 @@ package = false
 
 [tool.uv.sources]
 datenspec = { path = "Thesis-Datenspec", editable = true }
+
+[tool.commitizen]
+# Releases are git tags and nothing else: tools/prepare.py derives the
+# firmware version from git describe on tags v*, and the scm provider reads
+# the same tags. cz bump therefore writes no version into any file; it
+# commits CHANGELOG.md and tags that commit, which is then what
+# tools/build_fw.py builds (1.0.0+<hash>, no commit count).
+name = "cz_conventional_commits"
+version_provider = "scm"
+tag_format = "v$version"
+update_changelog_on_bump = true
+annotated_tag = true
 
 [tool.pytest.ini_options]
 # The submodule ships its own suite with its own dependencies; only ours runs.

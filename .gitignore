@@ -190,6 +190,11 @@ cython_debug/
 #   option (not recommended) you can uncomment the following to ignore the entire idea folder.
 # .idea/
 
+# Per machine: the MicroPython Tools plugin writes the serial port and its
+# presets here whenever they change, so a tracked copy would keep the tree
+# dirty and tools/build_fw.py from building.
+.idea/micropython-tools-settings.xml
+
 # Abstra
 #   Abstra is an AI-powered process automation framework.
 #   Ignore directories containing user credentials, local state, and settings.
