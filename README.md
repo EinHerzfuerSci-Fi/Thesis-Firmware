@@ -232,6 +232,7 @@ host anything started from the repository root would import the directory.
 
 German, per module:
 
+- [docs/release.md](docs/release.md): building a version, step by step, from tag to device
 - [docs/deploy.md](docs/deploy.md): build, flash, safe mode and watchdog
 - [docs/mqtt.md](docs/mqtt.md): uplink, topics, commands, backoff
 - [docs/storage.md](docs/storage.md): card log, flash and RAM buffers, rotation

@@ -5,6 +5,9 @@ Dateien über das PyCharm-Plugin, im Messbetrieb als eigenes Image ohne IDE.
 Beide teilen sich `tools/prepare.py`, damit `fw` in den Records auf beiden
 Wegen gleich entsteht.
 
+Die Schritte für ein Release, vom Tag bis zum Gerät, stehen in
+[release.md](release.md); dieses Dokument erklärt, warum sie so sind.
+
 ## Inhalt
 
 - [Version](#version)
