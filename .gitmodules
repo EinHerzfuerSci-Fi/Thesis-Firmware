@@ -1,3 +1,6 @@
 [submodule "Thesis-Datenspec"]
 	path = Thesis-Datenspec
 	url = https://github.com/EinHerzfuerSci-Fi/Thesis-Datenspec
+[submodule "vendor/micropython"]
+	path = vendor/micropython
+	url = https://github.com/micropython/micropython

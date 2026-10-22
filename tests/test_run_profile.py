@@ -224,6 +224,40 @@ class TestRules:
         assert p.captures[1].led == {"nir": 0.0, "blue": 0.0, "vis": 0.5}
 
 
+class TestSteady:
+    def test_off_by_default(self):
+        assert Profile.from_dict(profile()).steady is False
+        assert Profile.load().steady is False
+
+    @pytest.mark.parametrize("name", ["test_blue", "test_nir"])
+    def test_single_led_tests_are_steady(self, name):
+        p = Profile.load(name)
+        assert p.steady is True
+        assert p.sequence == ["dark", name.removeprefix("test_")]
+
+    def test_cfg_is_unchanged_by_it(self):
+        plain = Profile.from_dict(profile())
+        assert Profile.from_dict(profile(steady=True)).cfg() == plain.cfg()
+
+    @pytest.mark.parametrize(
+        "data, message",
+        [
+            (profile(steady=1), "steady must be true or false"),
+            (
+                profile(steady=True, captures=[capture("nir"), capture("dark")]),
+                "lit last capture",
+            ),
+            (
+                profile(steady=True, captures=[capture("dark"), capture("vis")]),
+                "vis is not rated for continuous duty",
+            ),
+        ],
+    )
+    def test_refused(self, data, message):
+        with pytest.raises(ProfileError, match=message):
+            Profile.from_dict(data)
+
+
 class TestInfoProfiles:
     def test_group(self, monkeypatch):
         monkeypatch.setitem(profiles.PROFILES, "fast", profile())
@@ -237,6 +271,9 @@ class TestInfoProfiles:
                 "test_blue",
                 "test_dark",
                 "test_nir",
+                "test_nir_long",
+                "test_nir_strong",
+                "test_strong",
             ],
             "default": "standard",
         }

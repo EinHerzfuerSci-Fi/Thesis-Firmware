@@ -126,6 +126,33 @@ class TestLeds:
         leds.wait_done()
         assert ticks.now == 0
 
+    def test_sustain_queues_a_pulse_without_holding_wait_done(self, leds, ticks):
+        pulses = []
+        leds._channels["blue"].pulse = lambda *words: pulses.append(words)
+        leds.illuminate({"blue": 1.0}, 20, 200)
+        leds.sustain({"nir": 0.0, "blue": 1.0, "vis": 0.0}, 5000)
+        period, _ = pwm_word(1.0, 1000)
+        assert pulses[-1] == (period, 0, phase_word(5000, PWM_HZ))
+        leds.wait_done()
+        assert ticks.now == 220  # the capture's pulse, not the steady one
+
+    def test_next_illumination_cuts_the_steady_light(self, leds):
+        cut = []
+        for led_id, channel in leds._channels.items():
+            channel.off = lambda led_id=led_id: cut.append(led_id)
+        leds.illuminate({"nir": 1.0}, 20, 200)
+        leds.sustain({"nir": 1.0}, 5000)
+        assert cut == []
+        leds.illuminate({}, 20, 200)
+        assert cut == ["nir"]
+        leds.illuminate({}, 20, 200)
+        assert cut == ["nir"]  # cut once
+
+    def test_off_forgets_the_steady_light(self, leds):
+        leds.sustain({"blue": 1.0}, 5000)
+        leds.off()
+        assert leds._steady == []
+
     def test_info_names_every_led_and_the_program(self, leds):
         info = leds.info()
         assert [led["id"] for led in info["leds"]] == ["nir", "blue", "vis"]

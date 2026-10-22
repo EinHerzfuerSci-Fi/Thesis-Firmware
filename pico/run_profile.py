@@ -25,6 +25,13 @@ record reports one value of each, so a per-capture override could not be
 told apart from it and is refused. The timing, pwm_hz and
 sample_interval_s default to the config's.
 
+"steady": true keeps the LEDs of the cycle's last capture on after it, until
+the next cycle's first capture cuts them: a test profile of dark then blue
+then has the blue LED on throughout, dark only for the dark capture. It is
+refused for a last capture that is dark, and for a LED not rated for
+continuous duty (a mean duty limit below 1). The cfg of the run start record
+has no field for it, so only the profile name tells it apart.
+
 Loading validates the profile the way the spec and the hardware limits
 demand, and refuses it with a ProfileError rather than let a run start with
 a dark capture that is not dark, a LED pulse too short for the sensor's
@@ -223,6 +230,8 @@ class Profile:
     :type gain_mode: str
     :ivar gain_stages: Gain indices a regulated run chooses from, None if fixed
     :type gain_stages: list | None
+    :ivar steady: Whether the last capture's LEDs stay on between cycles
+    :type steady: bool
     """
 
     def __init__(
@@ -235,6 +244,7 @@ class Profile:
         captures: list,
         gain_mode: str = GAIN_FIXED,
         gain_stages: list | None = None,
+        steady: bool = False,
     ) -> None:
         """
         Stores the values; use from_dict() or load() to get a checked one.
@@ -247,6 +257,7 @@ class Profile:
         :param captures: Capture objects in acquisition order
         :param gain_mode: How the gain is chosen, one of GAIN_MODES
         :param gain_stages: Gain indices a regulated run chooses from
+        :param steady: Whether the last capture's LEDs stay on between cycles
         :return: None
         """
         self.name = name
@@ -257,6 +268,7 @@ class Profile:
         self.captures = captures
         self.gain_mode = gain_mode
         self.gain_stages = gain_stages
+        self.steady = steady
 
     # =================================================================
     # Loading
@@ -324,8 +336,19 @@ class Profile:
             _capture(raw, i, settle_ms, on_ms) for i, raw in enumerate(raw_captures)
         ]
         gain_mode, gain_stages = _gain_control(data.get(F_GAIN_CONTROL))
+        steady = data.get("steady", False)
+        if not isinstance(steady, bool):
+            raise ProfileError("steady must be true or false")
         profile = cls(
-            name, interval, pwm_hz, settle_ms, on_ms, captures, gain_mode, gain_stages
+            name,
+            interval,
+            pwm_hz,
+            settle_ms,
+            on_ms,
+            captures,
+            gain_mode,
+            gain_stages,
+            steady,
         )
         profile._check()
         return profile
@@ -369,6 +392,21 @@ class Profile:
                 f"captures take {cycle_ms} ms, longer than the "
                 f"{self.sample_interval_s} s sample interval"
             )
+
+        if self.steady:
+            last = self.captures[-1]
+            if last.ill == ILL_DARK:
+                raise ProfileError("steady needs a lit last capture to keep on")
+            # On between cycles is past any single pulse limit, so only a
+            # LED rated for continuous duty may stay on.
+            for led_id in last.lit:
+                if LED_MAX_MEAN_DUTY[led_id] < 1:
+                    raise ProfileError(
+                        f"steady: {led_id} is not rated for continuous duty, "
+                        f"mean duty limit {LED_MAX_MEAN_DUTY[led_id]}"
+                    )
+                steady_ms = self.sample_interval_s * 1000 - cycle_ms
+                on_ms[led_id] += steady_ms * last.led[led_id]
 
         for led_id in LED_IDS:
             mean = on_ms[led_id] / (self.sample_interval_s * 1000)
