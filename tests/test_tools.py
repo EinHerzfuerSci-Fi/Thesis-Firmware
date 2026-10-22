@@ -3,6 +3,7 @@ import json
 import re
 import subprocess
 import sys
+import types
 
 import pytest
 from conftest import REPO_ROOT
@@ -176,6 +177,91 @@ def test_append_log_writes_header_once(tmp_path):
     lines = log.read_text().splitlines()
     assert lines[0] == "utc,device,dev,fw,sha256,fresh"
     assert len(lines) == 3
+
+
+class FakeWDT:
+    def __init__(self, timeout):
+        self.timeout = timeout
+        self.feeds = 0
+
+    def feed(self):
+        self.feeds += 1
+
+
+class FakeTimer:
+    def __init__(self, period, callback):
+        self.period = period
+        self.callback = callback
+
+
+def test_hold_feeds_until_it_expires(monkeypatch, ticks):
+    made = {}
+
+    def wdt(timeout):
+        made["wdt"] = FakeWDT(timeout)
+        return made["wdt"]
+
+    def timer(period, callback):
+        made["timer"] = FakeTimer(period, callback)
+        return made["timer"]
+
+    machine = types.SimpleNamespace(WDT=wdt, Timer=timer)
+    monkeypatch.setitem(sys.modules, "machine", machine)
+    namespace = {}
+    exec(flash.hold_script(hold_ms=5_000, wdt_ms=8_388), namespace)  # noqa: S102
+
+    assert made["wdt"].timeout == 8_388
+    assert made["timer"].period == 1000
+    tick = made["timer"].callback
+    tick(None)
+    ticks.advance(4_999)
+    tick(None)
+    assert made["wdt"].feeds == 2
+    ticks.advance(1)
+    tick(None)  # expired: the watchdog resets the board from here on
+    assert made["wdt"].feeds == 2
+
+
+class Recorder:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, argv, **kwargs):
+        self.calls.append(argv[3:])  # without python -m mpremote
+        return subprocess.CompletedProcess(argv, 0, stdout="True\n", stderr="")
+
+
+def test_every_call_after_the_hold_resumes(monkeypatch):
+    run = Recorder()
+    monkeypatch.setattr(flash.subprocess, "run", run)
+    device = flash.Device("/dev/ttyACM0")
+    device.mpremote("bootloader")
+    device.hold()
+    device.mpremote("cp", "a", ":a")
+    device.reset()
+    device.mpremote("exec", "pass")
+
+    connect = ["connect", "/dev/ttyACM0"]
+    assert run.calls[0] == [*connect, "bootloader"]
+    assert run.calls[1][:4] == [*connect, "soft-reset", "exec"]
+    assert "WDT(timeout=WDT_MS)" in run.calls[1][4]
+    assert run.calls[2] == [*connect, "resume", "cp", "a", ":a"]
+    assert run.calls[3] == [*connect, "resume", "reset"]
+    assert run.calls[4] == [*connect, "exec", "pass"]  # not held any more
+
+
+def test_failed_provisioning_still_resets(monkeypatch):
+    resets = []
+    monkeypatch.setattr(flash.Device, "hold", lambda self: None)
+    monkeypatch.setattr(flash.Device, "reset", lambda self: resets.append(True))
+
+    def broken(*args):
+        raise SystemExit("unexpected code on the filesystem")
+
+    monkeypatch.setattr(flash, "provision", broken)
+    with pytest.raises(SystemExit, match="unexpected code"):
+        flash.main(["--device", "example", "--no-firmware"])
+    assert resets == [True]
 
 
 # ---------------------------------------------------------------------
