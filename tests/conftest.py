@@ -8,6 +8,7 @@ run during it; the tests never exercise hardware.
 """
 
 import binascii
+import importlib.abc
 import sys
 import time
 import types
@@ -179,8 +180,26 @@ def ticks():
     return clock
 
 
+class _NoLocalDevices(importlib.abc.MetaPathFinder):
+    """
+    Keeps a local pico/devices.py out of the tests.
+
+    devices.py overrides config.py per device and is ignored by git, so a
+    developer's copy would make the results depend on the board they last
+    configured. A finder rather than sys.modules["devices"] = None, because
+    config.py drops the entry from sys.modules after reading it. Stubs a test
+    puts into sys.modules still win: Python looks there before any finder.
+    """
+
+    def find_spec(self, name, path=None, target=None):
+        if name == "devices":
+            raise ModuleNotFoundError("tests run on config.py's defaults", name=name)
+        return None
+
+
 _install_stubs()
 _install_ticks()
+sys.meta_path.insert(0, _NoLocalDevices())
 
 # pico/lib is on sys.path on the Pico too; umqtt.simple is imported from there.
 for path in (PICO_DIR / "lib", PICO_DIR, DATENSPEC_PICO_DIR):

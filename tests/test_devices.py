@@ -48,6 +48,15 @@ def test_defaults_apply_without_devices():
     assert config.DHT22_PIN_ID == 21
 
 
+def test_local_devices_file_is_not_imported(tmp_path, monkeypatch):
+    # Stands in for a developer's pico/devices.py, which is on sys.path.
+    (tmp_path / "devices.py").write_text("SAMPLE_INTERVAL = 99\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("devices")
+    assert importlib.reload(config).SAMPLE_INTERVAL == 5
+
+
 def test_override_is_used(reload_config):
     cfg = reload_config(SAMPLE_INTERVAL=10, DHT22_PIN_ID=22)
     assert cfg.SAMPLE_INTERVAL == 10
