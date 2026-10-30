@@ -4,5 +4,12 @@
     <mapping directory="" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/Thesis-Datenspec" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/vendor/micropython" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/vendor/micropython/lib/btstack" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/vendor/micropython/lib/cyw43-driver" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/vendor/micropython/lib/lwip" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/vendor/micropython/lib/mbedtls" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/vendor/micropython/lib/micropython-lib" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/vendor/micropython/lib/pico-sdk" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/vendor/micropython/lib/tinyusb" vcs="Git" />
   </component>
 </project>
