@@ -1,3 +1,16 @@
+## v2.0.0 (2026-10-30)
+
+### BREAKING CHANGE
+
+- records carry schema v3 (data m.tcs3448[].gated, run start
+cfg.capture.captures in place of sequence, settle_ms and on_ms); readers need
+datenspec 1.0.0. Profiles name their timing per capture; the run-wide
+settle_ms and on_ms become defaults.
+
+### Feat
+
+- timing per capture, dark gaps and gated captures per datenspec 1.0.0
+
 ## v1.0.0 (2026-10-22)
 
 ### Feat
