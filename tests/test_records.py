@@ -73,20 +73,33 @@ def test_every_valid_example_rebuilds_into_a_valid_record(example):
     builder = RecordBuilder(example["dev"], example["fw"], example["boot"])
     record = rebuild(builder, example)
     check(record)
-    # Everything but seq is the example's; seq comes from the builder's own
-    # counter, which the next tests check against whole example files.
-    assert {k: v for k, v in record.items() if k != "seq"} == {
-        k: v for k, v in example.items() if k != "seq"
+    # Everything but seq and v is the example's: seq comes from the builder's
+    # own counter, which the next tests check against whole example files,
+    # and v is always the firmware's schema version, while the spec's
+    # examples of kinds unchanged since v2 keep v: 2, which the spec accepts.
+    assert record["v"] == dc.SCHEMA_VERSION
+    skipped = ("seq", "v")
+    assert {k: v for k, v in record.items() if k not in skipped} == {
+        k: v for k, v in example.items() if k not in skipped
     }
 
 
 @pytest.mark.parametrize("kind", ["data", "run"])
 def test_replaying_an_example_file_gives_its_seq(kind):
+    """
+    data seq restarts at 0 with every run, so an example file that shows a
+    later run from its middle (run 10's data starts at seq 3) is replayed
+    relative to the first example of each run.
+    """
     first = examples(kind)[0]
     builder = RecordBuilder(first["dev"], first["fw"], first["boot"])
+    first_seq: dict = {}
     for example in examples(kind):
         record = rebuild(builder, example)
-        assert record == example
+        offset = 0
+        if kind == "data":
+            offset = first_seq.setdefault(example["run"], example["seq"])
+        assert record == {**example, "seq": example["seq"] - offset}
 
 
 # ---------------------------------------------------------------------

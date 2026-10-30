@@ -248,9 +248,10 @@ def test_every_strategy_records_the_gain_it_used(name):
     sensor = ScriptedSensor(lambda i, gain: min(FS, 200 * gain_factor(gain)))
     cycle = Cycle(FakeLeds(), sensor, profile)
     assert cycle.gains.mode == for_profile(profile).mode
+    n = len(profile.captures)
     for _ in range(3):
         result = cycle.run()
-        assert [c["gain"] for c in result] == sensor.started[-4:]
+        assert [c["gain"] for c in result] == sensor.started[-n:]
         record = json.loads(json.dumps(DATA_EXAMPLE))
         record["m"]["tcs3448"] = result
         parse_record(json.dumps(record))

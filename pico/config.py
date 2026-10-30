@@ -420,11 +420,18 @@ LED_PEAK_NM = {"nir": 860, "blue": None, "vis": None}
 LED_PIO_HZ = 10_000_000
 LED_PWM_HZ = 10_000
 
-# Default capture timing, overridable per profile and per capture. settle is
-# how long the LED is on before the sensor is told to integrate, on how much
-# longer it stays on after that. on has to cover the sensor's exposure, which
-# at the TCS3448 settings above is 3 x 50 ms, with margin.
+# Default capture timing, the values a profile or one of its captures does not
+# set. Per capture, in time order: gap is how long every LED is off before the
+# capture begins (the dark time of a dark capture, and where light lingering
+# from the capture before decays), settle how long the LED is on before the
+# sensor is told to integrate, delay how long the LED is off again before that
+# (0 keeps it on into the integration; above 0 is a gated capture that
+# integrates only what lingers after the pulse), and on how much longer the
+# LED stays on after the integration starts. on has to cover the sensor's
+# exposure, which at the TCS3448 settings above is 3 x 50 ms, with margin.
+LED_GAP_MS = 20
 LED_SETTLE_MS = 20
+LED_DELAY_MS = 0
 LED_ON_MS = 200
 
 # Thermal limits per LED, checked against the profile at load time. on bounds

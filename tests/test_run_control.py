@@ -24,6 +24,18 @@ CMD_ID = "3f2b8c1e-6d4a-4e2f-9b1a-7c5d0e8f2a91"
 STOP_ID = "5e9d2a7c-8b1f-4d3e-a6c2-0f4b8e7d1a35"
 SESSION = "a0c4e7b2-1f3d-4c8e-8a6b-2d9f5e1c3b70"
 
+
+def step(ill, gap_ms, settle_ms, delay_ms, on_ms):
+    """One entry of cfg.capture.captures."""
+    return {
+        "ill": ill,
+        "gap_ms": gap_ms,
+        "settle_ms": settle_ms,
+        "delay_ms": delay_ms,
+        "on_ms": on_ms,
+    }
+
+
 # A second profile next to the default, with its own interval and sequence.
 FAST = {
     "sample_interval_s": 2,
@@ -164,9 +176,13 @@ class TestStart:
         assert start["cfg"] == {
             "sample_interval_ms": 5000,
             "capture": {
-                "sequence": ["dark", "nir", "blue", "vis"],
-                "settle_ms": 20,
-                "on_ms": 200,
+                "captures": [
+                    step("dark", 100, 0, 0, 0),
+                    step("nir", 100, 20, 0, 1020),
+                    step("dark", 100, 0, 0, 0),
+                    step("blue", 100, 20, 0, 170),
+                    step("vis", 100, 20, 0, 170),
+                ],
                 "gain_control": {"mode": "fixed", "stages": None},
             },
         }
@@ -183,9 +199,7 @@ class TestStart:
         assert start["cfg"] == {
             "sample_interval_ms": 2000,
             "capture": {
-                "sequence": ["dark", "nir"],
-                "settle_ms": 10,
-                "on_ms": 170,
+                "captures": [step("dark", 20, 0, 0, 0), step("nir", 20, 10, 0, 170)],
                 "gain_control": {"mode": "fixed", "stages": None},
             },
         }

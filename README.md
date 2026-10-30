@@ -4,7 +4,7 @@ Firmware for the Raspberry Pi Pico 2 W measuring station of the thesis.
 The device measures continuously, writes every record to its microSD card
 as JSON Lines, publishes the same bytes over MQTT on `thesis/{dev}/...`, and
 runs measurement runs on command from the laptop. Records follow the data
-specification in [`Thesis-Datenspec/`](Thesis-Datenspec) (schema v2). Card,
+specification in [`Thesis-Datenspec/`](Thesis-Datenspec) (schema v3). Card,
 Wi-Fi, broker and power can fail without losing data within the buffer
 limits.
 

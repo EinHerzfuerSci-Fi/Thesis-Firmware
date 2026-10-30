@@ -8,29 +8,40 @@ A profile looks like this:
     {
       "sample_interval_s": 5,
       "pwm_hz": 10000,
+      "gap_ms": 20,
       "settle_ms": 20,
+      "delay_ms": 0,
       "on_ms": 200,
       "captures": [
         {"ill": "dark", "led": {"nir": 0, "blue": 0, "vis": 0},
          "gain": 5, "atime": 29, "astep": 599},
         {"ill": "nir", "led": {"nir": 1.0, "blue": 0, "vis": 0},
-         "gain": 5, "atime": 29, "astep": 599}
+         "gain": 5, "atime": 29, "astep": 599},
+        {"ill": "blue", "led": {"nir": 0, "blue": 1.0, "vis": 0},
+         "gain": 11, "atime": 29, "astep": 599,
+         "gap_ms": 500, "settle_ms": 200, "delay_ms": 5, "on_ms": 0}
       ]
     }
 
 Every capture names its illumination, the duty cycle setpoint per LED, and
-the sensor's gain index and integration registers. settle_ms and on_ms hold
-for every capture of the profile: the cfg of the data spec's run start
-record reports one value of each, so a per-capture override could not be
-told apart from it and is refused. The timing, pwm_hz and
-sample_interval_s default to the config's.
+the sensor's gain index and integration registers. Its timing has four
+phases, in time order: gap_ms with every LED off, settle_ms with the LED on,
+delay_ms with the LED off again, then the integration starts, with the LED
+on for on_ms more. A capture may set any of the four; the profile's own
+values are the defaults, and the config's theirs. A dark capture has no LED
+phase, so its settle, delay and on are 0 and gap is its dark time. A capture
+with delay_ms above 0 is gated: the LED never switches during an
+integration, so it integrates in the dark, the light that lingers after its
+pulse, and its on_ms is 0. The cfg of the run start record reports every
+capture's timing, so what a run did stays traceable per capture.
 
 "steady": true keeps the LEDs of the cycle's last capture on after it, until
-the next cycle's first capture cuts them: a test profile of dark then blue
-then has the blue LED on throughout, dark only for the dark capture. It is
-refused for a last capture that is dark, and for a LED not rated for
-continuous duty (a mean duty limit below 1). The cfg of the run start record
-has no field for it, so only the profile name tells it apart.
+the next cycle's first capture cuts them, a gap before it lights anything: a
+test profile of dark then blue then has the blue LED on throughout, dark
+only for the dark capture. It is refused for a last capture that is dark or
+gated, and for a LED not rated for continuous duty (a mean duty limit below
+1). The cfg of the run start record has no field for it, so only the profile
+name tells it apart.
 
 Loading validates the profile the way the spec and the hardware limits
 demand, and refuses it with a ProfileError rather than let a run start with
@@ -41,6 +52,8 @@ this module runs under CPython and the tests cover it.
 
 import profiles
 from config import (
+    LED_DELAY_MS,
+    LED_GAP_MS,
     LED_MAX_MEAN_DUTY,
     LED_MAX_ON_MS,
     LED_ON_MS,
@@ -53,13 +66,16 @@ from config import (
 )
 from datenspec_const import (
     F_CAPTURE,
+    F_CAPTURES,
     F_DEFAULT,
+    F_DELAY_MS,
     F_GAIN_CONTROL,
+    F_GAP_MS,
+    F_ILL,
     F_MODE,
     F_NAMES,
     F_ON_MS,
     F_SAMPLE_INTERVAL_MS,
-    F_SEQUENCE,
     F_SETTLE_MS,
     F_STAGES,
     GAIN_AMS,
@@ -77,6 +93,11 @@ from datenspec_const import (
 LED_IDS = (LED_NIR, LED_BLUE, LED_VIS)
 GAIN_MODES = (GAIN_FIXED, GAIN_AMS, GAIN_DARK)
 ILLUMINATIONS = (ILL_DARK, ILL_NIR, ILL_BLUE, ILL_VIS)
+
+# The capture's timing fields, in the time order of their phases, with the
+# config default of each.
+TIMING_KEYS = ("gap_ms", "settle_ms", "delay_ms", "on_ms")
+_TIMING_DEFAULTS = (LED_GAP_MS, LED_SETTLE_MS, LED_DELAY_MS, LED_ON_MS)
 
 # The LED a non-dark illumination has to light.
 _LED_OF_ILL = {ILL_NIR: LED_NIR, ILL_BLUE: LED_BLUE, ILL_VIS: LED_VIS}
@@ -131,7 +152,7 @@ def exposure_ms(atime: int, astep: int, smux_mode: int = TCS3448_SMUX_MODE) -> f
 
 class Capture:
     """
-    One capture of a cycle: an illumination and the sensor settings under it.
+    One capture of a cycle: an illumination, its timing and the sensor settings.
 
     :ivar ill: Illumination, one of ILLUMINATIONS
     :type ill: str
@@ -143,9 +164,14 @@ class Capture:
     :type atime: int
     :ivar astep: ASTEP register value
     :type astep: int
-    :ivar settle_ms: LED on time before the integration starts, the profile's
+    :ivar gap_ms: Every LED off before the capture begins
+    :type gap_ms: int
+    :ivar settle_ms: LED on before the integration starts
     :type settle_ms: int
-    :ivar on_ms: LED on time after the integration starts, the profile's
+    :ivar delay_ms: LED off between settle and the integration start; above 0
+        is a gated capture
+    :type delay_ms: int
+    :ivar on_ms: LED on after the integration starts
     :type on_ms: int
     """
 
@@ -156,7 +182,9 @@ class Capture:
         gain: int,
         atime: int,
         astep: int,
+        gap_ms: int,
         settle_ms: int,
+        delay_ms: int,
         on_ms: int,
     ) -> None:
         """
@@ -167,8 +195,10 @@ class Capture:
         :param gain: Gain index
         :param atime: ATIME register value
         :param astep: ASTEP register value
-        :param settle_ms: LED on time before the integration starts
-        :param on_ms: LED on time after the integration starts
+        :param gap_ms: Every LED off before the capture begins
+        :param settle_ms: LED on before the integration starts
+        :param delay_ms: LED off before the integration starts
+        :param on_ms: LED on after the integration starts
         :return: None
         """
         self.ill = ill
@@ -176,8 +206,20 @@ class Capture:
         self.gain = gain
         self.atime = atime
         self.astep = astep
+        self.gap_ms = gap_ms
         self.settle_ms = settle_ms
+        self.delay_ms = delay_ms
         self.on_ms = on_ms
+
+    @property
+    def gated(self) -> bool:
+        """
+        Whether the LED is off during the integration, data's gated.
+
+        :return: True for a capture with a delay before the integration
+        :rtype: bool
+        """
+        return self.delay_ms > 0
 
     @property
     def exposure_ms(self) -> float:
@@ -192,12 +234,23 @@ class Capture:
     @property
     def pulse_ms(self) -> int:
         """
-        Time a lit LED is on for this capture.
+        Time a lit LED is on for this capture, what the thermal limits bound.
 
         :return: Milliseconds
         :rtype: int
         """
         return self.settle_ms + self.on_ms
+
+    @property
+    def duration_ms(self) -> int:
+        """
+        Time the capture takes from its gap to its reading.
+
+        :return: Milliseconds, the exposure rounded up
+        :rtype: int
+        """
+        exposure = int(self.exposure_ms) + 1
+        return self.gap_ms + self.settle_ms + self.delay_ms + max(self.on_ms, exposure)
 
     @property
     def lit(self) -> list:
@@ -208,6 +261,21 @@ class Capture:
         :rtype: list
         """
         return [led_id for led_id in LED_IDS if self.led[led_id] > 0]
+
+    def cfg(self) -> dict:
+        """
+        The capture's step in the run start record's cfg.capture.captures.
+
+        :return: CaptureStep of the data spec
+        :rtype: dict
+        """
+        return {
+            F_ILL: self.ill,
+            F_GAP_MS: self.gap_ms,
+            F_SETTLE_MS: self.settle_ms,
+            F_DELAY_MS: self.delay_ms,
+            F_ON_MS: self.on_ms,
+        }
 
 
 class Profile:
@@ -220,10 +288,6 @@ class Profile:
     :type sample_interval_s: int
     :ivar pwm_hz: LED PWM frequency
     :type pwm_hz: int
-    :ivar settle_ms: Settle time of every capture
-    :type settle_ms: int
-    :ivar on_ms: On time of every capture
-    :type on_ms: int
     :ivar captures: Captures in acquisition order
     :type captures: list
     :ivar gain_mode: How the gain is chosen, one of GAIN_MODES
@@ -239,8 +303,6 @@ class Profile:
         name: str,
         sample_interval_s: int,
         pwm_hz: int,
-        settle_ms: int,
-        on_ms: int,
         captures: list,
         gain_mode: str = GAIN_FIXED,
         gain_stages: list | None = None,
@@ -252,8 +314,6 @@ class Profile:
         :param name: Profile name
         :param sample_interval_s: Seconds between cycles
         :param pwm_hz: LED PWM frequency
-        :param settle_ms: Settle time of every capture
-        :param on_ms: On time of every capture
         :param captures: Capture objects in acquisition order
         :param gain_mode: How the gain is chosen, one of GAIN_MODES
         :param gain_stages: Gain indices a regulated run chooses from
@@ -263,8 +323,6 @@ class Profile:
         self.name = name
         self.sample_interval_s = sample_interval_s
         self.pwm_hz = pwm_hz
-        self.settle_ms = settle_ms
-        self.on_ms = on_ms
         self.captures = captures
         self.gain_mode = gain_mode
         self.gain_stages = gain_stages
@@ -325,31 +383,21 @@ class Profile:
         pwm_hz = _int(data, "pwm_hz", LED_PWM_HZ, 1000)
         if pwm_hz % 1000:
             raise ProfileError("pwm_hz must be a multiple of 1000")
-        settle_ms = _int(data, "settle_ms", LED_SETTLE_MS, 1)
-        on_ms = _int(data, "on_ms", LED_ON_MS, 1)
+        defaults = {
+            key: _int(data, key, default, 0)
+            for key, default in zip(TIMING_KEYS, _TIMING_DEFAULTS)
+        }
 
         raw_captures = data.get("captures")
         if not isinstance(raw_captures, list) or not raw_captures:
             raise ProfileError("captures must be a non-empty list")
 
-        captures = [
-            _capture(raw, i, settle_ms, on_ms) for i, raw in enumerate(raw_captures)
-        ]
+        captures = [_capture(raw, i, defaults) for i, raw in enumerate(raw_captures)]
         gain_mode, gain_stages = _gain_control(data.get(F_GAIN_CONTROL))
         steady = data.get("steady", False)
         if not isinstance(steady, bool):
             raise ProfileError("steady must be true or false")
-        profile = cls(
-            name,
-            interval,
-            pwm_hz,
-            settle_ms,
-            on_ms,
-            captures,
-            gain_mode,
-            gain_stages,
-            steady,
-        )
+        profile = cls(name, interval, pwm_hz, captures, gain_mode, gain_stages, steady)
         profile._check()
         return profile
 
@@ -360,9 +408,11 @@ class Profile:
         :return: None
         :raises ProfileError: On the first rule broken
         """
-        darks = [c for c in self.captures if c.ill == ILL_DARK]
-        if len(darks) != 1:
-            raise ProfileError("exactly one dark capture is required")
+        # A dark subtracts exactly only at the gain and integration of the
+        # captures it serves, so a cycle may hold one per setting; gated
+        # captures are lit and never stand in for one.
+        if not any(c.ill == ILL_DARK for c in self.captures):
+            raise ProfileError("at least one dark capture is required")
 
         if self.gain_mode != GAIN_FIXED:
             for i, c in enumerate(self.captures):
@@ -371,14 +421,15 @@ class Profile:
                         f"capture {i}: gain {c.gain} is not one of the stages "
                         f"{self.gain_stages}; a regulated capture starts on a stage"
                     )
-        # The prediction reads the cycle's dark capture before the lit ones.
+        # The prediction reads the most recent dark capture before each lit
+        # one, so the first capture has to be a dark.
         if self.gain_mode == GAIN_DARK and self.captures[0].ill != ILL_DARK:
             raise ProfileError("gain_control dark needs the dark capture first")
 
         cycle_ms = 0
         on_ms = {led_id: 0.0 for led_id in LED_IDS}
         for i, c in enumerate(self.captures):
-            cycle_ms += c.pulse_ms
+            cycle_ms += c.duration_ms
             for led_id in c.lit:
                 if c.pulse_ms > LED_MAX_ON_MS[led_id]:
                     raise ProfileError(
@@ -397,6 +448,8 @@ class Profile:
             last = self.captures[-1]
             if last.ill == ILL_DARK:
                 raise ProfileError("steady needs a lit last capture to keep on")
+            if last.gated:
+                raise ProfileError("steady needs an ungated last capture to keep on")
             # On between cycles is past any single pulse limit, so only a
             # LED rated for continuous duty may stay on.
             for led_id in last.lit:
@@ -444,18 +497,13 @@ class Profile:
         """
         The cfg field of the run start record: the settings as resolved.
 
-        The record has one settle_ms and one on_ms, which is why the profile
-        allows no other.
-
         :return: RunConfig of the data spec
         :rtype: dict
         """
         return {
             F_SAMPLE_INTERVAL_MS: self.sample_interval_ms,
             F_CAPTURE: {
-                F_SEQUENCE: self.sequence,
-                F_SETTLE_MS: self.settle_ms,
-                F_ON_MS: self.on_ms,
+                F_CAPTURES: [c.cfg() for c in self.captures],
                 F_GAIN_CONTROL: {
                     F_MODE: self.gain_mode,
                     F_STAGES: (
@@ -499,14 +547,13 @@ def _int(data: dict, key: str, default: int, minimum: int) -> int:
     return value
 
 
-def _capture(raw: dict, index: int, settle_ms: int, on_ms: int) -> Capture:
+def _capture(raw: dict, index: int, defaults: dict) -> Capture:
     """
     Builds and validates one capture.
 
     :param raw: Its JSON object
     :param index: Position in the list, for the error message
-    :param settle_ms: The profile's settle time
-    :param on_ms: The profile's on time
+    :param defaults: The profile's timing per key of TIMING_KEYS
     :return: The capture
     :rtype: Capture
     :raises ProfileError: If anything is missing, mistyped or unsafe
@@ -540,16 +587,50 @@ def _capture(raw: dict, index: int, settle_ms: int, on_ms: int) -> Capture:
     gain = _required_int(raw, "gain", where, 0, _GAIN_MAX)
     atime = _required_int(raw, "atime", where, 0, _ATIME_MAX)
     astep = _required_int(raw, "astep", where, 0, _ASTEP_MAX)
-    if "settle_ms" in raw or "on_ms" in raw:
-        raise ProfileError(
-            f"{where}: settle_ms and on_ms are set once for the whole profile"
-        )
 
-    capture = Capture(ill, led, gain, atime, astep, settle_ms, on_ms)
+    # A dark capture has no LED phase, whatever the profile's defaults say;
+    # only a value it sets itself can contradict that.
+    timing = {}
+    for key in TIMING_KEYS:
+        if key in raw:
+            value = raw[key]
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ProfileError(f"{where}: {key} must be an integer")
+            if value < 0:
+                raise ProfileError(f"{where}: {key} must be at least 0")
+            timing[key] = value
+        elif ill == ILL_DARK and key != "gap_ms":
+            timing[key] = 0
+        else:
+            timing[key] = defaults[key]
+
+    capture = Capture(ill, led, gain, atime, astep, *(timing[k] for k in TIMING_KEYS))
+    if ill == ILL_DARK:
+        if capture.settle_ms or capture.delay_ms or capture.on_ms:
+            raise ProfileError(
+                f"{where}: a dark capture has no LED phase, its settle_ms, "
+                "delay_ms and on_ms are 0"
+            )
+        return capture
+
+    if capture.gated:
+        # The LED never switches during an integration: a gated capture
+        # integrates entirely in the dark, after its pulse.
+        if capture.settle_ms == 0:
+            raise ProfileError(f"{where}: a gated capture needs settle_ms above 0")
+        if capture.on_ms:
+            raise ProfileError(
+                f"{where}: a gated capture has on_ms 0, the LED is off while "
+                "the sensor integrates"
+            )
+        return capture
+
+    if capture.settle_ms == 0:
+        raise ProfileError(f"{where}: a lit capture needs settle_ms above 0")
     needed = capture.exposure_ms + EXPOSURE_MARGIN_MS
-    if on_ms < needed:
+    if capture.on_ms < needed:
         raise ProfileError(
-            f"{where}: on_ms {on_ms} is shorter than the exposure of "
+            f"{where}: on_ms {capture.on_ms} is shorter than the exposure of "
             f"{capture.exposure_ms:.1f} ms plus {EXPOSURE_MARGIN_MS} ms margin"
         )
     return capture

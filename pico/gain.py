@@ -10,7 +10,7 @@ cfg.capture.gain_control, so the analysis can compare runs by strategy:
   reading halves the stage, a reading below the window moves halfway up, and a
   reading inside it or just above is scaled to the highest stage that keeps
   its peak below the upper bound.
-- dark: the cycle's dark capture, taken first, predicts each lit capture.
+- dark: the most recent dark capture before each lit capture predicts it.
   What the LED adds is stable from one cycle to the next, the ambient light is
   not, and the dark capture has just measured it. So each lit capture gets the
   highest stage whose predicted peak (ambient now plus the LED's share from the
@@ -230,7 +230,7 @@ def _highest_below(stages: list, pos: int, counts: float, limit: float) -> int:
 
 class DarkGain:
     """
-    Each lit capture's gain predicted from the cycle's dark capture.
+    Each lit capture's gain predicted from the most recent dark before it.
 
     :ivar stages: Gain indices to choose from, ascending
     :type stages: list

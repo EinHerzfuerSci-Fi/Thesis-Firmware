@@ -2,9 +2,13 @@
 Run profiles the firmware ships with, keyed by name.
 
 Each says which captures a cycle takes, with what sensor settings and LED
-timing. Frozen into the image like the rest of the code, so the profiles a run can
-measure with are covered by the image's hash and a run's cfg traces back to
-a firmware version. A new or changed profile is a new firmware build.
+timing: per capture a gap with every LED off, the settle pulse before the
+integration, a delay with the LED off again (a gated capture, which
+integrates in the dark what lingers after its pulse) and the on time after
+the integration starts. Frozen into the image like the rest of the code, so
+the profiles a run can measure with are covered by the image's hash and a
+run's cfg traces back to a firmware version. A new or changed profile is a
+new firmware build.
 
 PROFILES maps a name (^[a-z0-9_]+$, as cmd start names it) to the profile's
 settings; DEFAULT is the one a start without a profile uses. The format of a
@@ -14,12 +18,21 @@ profile and the rules it has to pass are documented in run_profile.py.
 DEFAULT = "standard"
 
 PROFILES = {
+    # The reference the regulated profiles are compared against: every
+    # capture at the calibrated 16x stage and a dark capture per integration,
+    # so each dark subtracts without a gain or integration ratio. The NIR
+    # capture, the weakest signal (the NIR LED is a 90 degree scatter source
+    # behind a long aperture), integrates 1 s at the full 65535 count scale
+    # with its own dark before it; blue and vis share the 150 ms dark that
+    # precedes them. vis keeps 16x too and is dimmed to 1/8 instead, the same
+    # exposure the 2x gain at full duty gave before. 100 ms gaps let light
+    # linger out before each capture.
     "standard": {
         "sample_interval_s": 5,
         "pwm_hz": 10000,
+        "gap_ms": 100,
         "settle_ms": 20,
-        "on_ms": 200,
-        # The fixed reference the regulated profiles are compared against.
+        "on_ms": 170,
         "gain_control": {"mode": "fixed", "stages": None},
         "captures": [
             {
@@ -27,11 +40,19 @@ PROFILES = {
                 "led": {"nir": 0.0, "blue": 0.0, "vis": 0.0},
                 "gain": 5,
                 "atime": 29,
-                "astep": 599,
+                "astep": 3999,
             },
             {
                 "ill": "nir",
                 "led": {"nir": 1.0, "blue": 0.0, "vis": 0.0},
+                "gain": 5,
+                "atime": 29,
+                "astep": 3999,
+                "on_ms": 1020,
+            },
+            {
+                "ill": "dark",
+                "led": {"nir": 0.0, "blue": 0.0, "vis": 0.0},
                 "gain": 5,
                 "atime": 29,
                 "astep": 599,
@@ -45,8 +66,8 @@ PROFILES = {
             },
             {
                 "ill": "vis",
-                "led": {"nir": 0.0, "blue": 0.0, "vis": 1.0},
-                "gain": 2,
+                "led": {"nir": 0.0, "blue": 0.0, "vis": 0.125},
+                "gain": 5,
                 "atime": 29,
                 "astep": 599,
             },
@@ -57,6 +78,7 @@ PROFILES = {
     "dimmed": {
         "sample_interval_s": 5,
         "pwm_hz": 10000,
+        "gap_ms": 20,
         "settle_ms": 20,
         "on_ms": 200,
         "captures": [
@@ -95,6 +117,7 @@ PROFILES = {
     "agc_ams": {
         "sample_interval_s": 5,
         "pwm_hz": 10000,
+        "gap_ms": 20,
         "settle_ms": 20,
         "on_ms": 200,
         "gain_control": {"mode": "ams", "stages": [5, 7, 8]},
@@ -134,6 +157,7 @@ PROFILES = {
     "agc_dark": {
         "sample_interval_s": 5,
         "pwm_hz": 10000,
+        "gap_ms": 20,
         "settle_ms": 20,
         "on_ms": 200,
         "gain_control": {"mode": "dark", "stages": [5, 7, 8]},
@@ -173,6 +197,7 @@ PROFILES = {
     "test_dark": {
         "sample_interval_s": 5,
         "pwm_hz": 10000,
+        "gap_ms": 20,
         "settle_ms": 20,
         "on_ms": 200,
         "gain_control": {"mode": "fixed", "stages": None},
@@ -186,6 +211,46 @@ PROFILES = {
             },
         ],
     },
+    # Delayed fluorescence under the blue LED: a prompt capture with the LED on
+    # as in standard, then a gated one, where the LED is on for 200 ms and
+    # the sensor integrates 5 ms after it went off, at the highest calibrated
+    # gain below the 2048x stage. The gaps let what lingers from one capture
+    # decay before the next; the dark capture's gap is its dark time after the
+    # cycle before.
+    "fluor_blue": {
+        "sample_interval_s": 5,
+        "pwm_hz": 10000,
+        "gap_ms": 500,
+        "settle_ms": 20,
+        "on_ms": 200,
+        "gain_control": {"mode": "fixed", "stages": None},
+        "captures": [
+            {
+                "ill": "dark",
+                "led": {"nir": 0.0, "blue": 0.0, "vis": 0.0},
+                "gain": 5,
+                "atime": 29,
+                "astep": 599,
+            },
+            {
+                "ill": "blue",
+                "led": {"nir": 0.0, "blue": 1.0, "vis": 0.0},
+                "gain": 5,
+                "atime": 29,
+                "astep": 599,
+            },
+            {
+                "ill": "blue",
+                "led": {"nir": 0.0, "blue": 1.0, "vis": 0.0},
+                "gain": 11,
+                "atime": 29,
+                "astep": 599,
+                "settle_ms": 200,
+                "delay_ms": 5,
+                "on_ms": 0,
+            },
+        ],
+    },
     # What arrives under the blue LED, at standard's blue settings. The dark
     # capture every profile needs comes first, the stray light to subtract.
     # steady: the blue LED stays on between cycles, off only for the dark
@@ -193,6 +258,7 @@ PROFILES = {
     "test_blue": {
         "sample_interval_s": 5,
         "pwm_hz": 10000,
+        "gap_ms": 20,
         "settle_ms": 20,
         "on_ms": 200,
         "steady": True,
@@ -219,6 +285,7 @@ PROFILES = {
     "test_nir": {
         "sample_interval_s": 5,
         "pwm_hz": 10000,
+        "gap_ms": 20,
         "settle_ms": 20,
         "on_ms": 200,
         "steady": True,
@@ -243,6 +310,7 @@ PROFILES = {
     "test_nir_strong": {
         "sample_interval_s": 30,
         "pwm_hz": 10000,
+        "gap_ms": 20,
         "settle_ms": 60,
         "on_ms": 1000,
         "steady": True,
@@ -273,6 +341,7 @@ PROFILES = {
     "test_nir_long": {
         "sample_interval_s": 5,
         "pwm_hz": 10000,
+        "gap_ms": 20,
         "settle_ms": 50,
         "on_ms": 1940,
         "steady": True,
@@ -297,6 +366,7 @@ PROFILES = {
     "test_strong": {
         "sample_interval_s": 30,
         "pwm_hz": 10000,
+        "gap_ms": 20,
         "settle_ms": 100,
         "on_ms": 500,
         "steady": True,
@@ -326,5 +396,3 @@ PROFILES = {
         ],
     },
 }
-
-

@@ -2,25 +2,34 @@
 Gate and PWM driver for the illumination LEDs, timed by PIO state machines.
 
 A spectral capture needs a LED on, at a set brightness, for a known time
-before the TCS3448 starts integrating, and off again a known time after.
-Done from Python both edges drift by however long the WLAN driver or the
+before the TCS3448 starts integrating, and off again a known time after,
+with known dark time around it, as light lingers after a LED switches off.
+Done from Python every edge drifts by however long the WLAN driver or the
 garbage collector held the interpreter, milliseconds on the Pico 2 W. One
-PIO state machine per LED generates the PWM and counts the settle and hold
-phases in hardware instead, so the edges land where the profile says and the
-duty in the record is what the pin actually did.
+PIO state machine per LED generates the PWM and counts the phases in
+hardware instead, so the edges land where the profile says and the duty in
+the record is what the pin actually did.
 
-Per capture a lit channel takes three words from its FIFO:
+Per capture a lit channel takes five words from its FIFO, the phases in
+time order:
 
 1. the PWM period: high cycles in bits 0 to 14, the pin level of the low
    phase in bit 15 (0, or 1 for a duty of 1.0), low cycles in 16 to 31,
-2. the number of PWM periods in the settle phase, minus one,
-3. the number of PWM periods in the hold phase, minus one.
+2. the gap: state machine cycles with the pin low before the pulse,
+3. the number of PWM periods of the settle phase, the pulse before the
+   integration,
+4. the delay: state machine cycles with the pin low after the settle phase,
+5. the number of PWM periods of the hold phase, the pulse after the
+   integration starts.
 
-After the settle phase the state machine raises its IRQ, the cue to start
-the integration. After the hold phase the pin is driven low, whatever the
-level bit said, and the state machine blocks on the next word, so off is
-the resting state in hardware: a Python crash mid-pulse cannot leave a LED
-on. A dark capture sends nothing.
+After the delay the state machine raises its IRQ, the cue to start the
+integration. A delay of 0 cycles puts the IRQ right behind the settle phase,
+the pulse running on into the integration; a longer one is a gated capture,
+whose hold phase is 0 periods: the pin stays low and the sensor integrates
+what lingers after the pulse. After the hold phase the pin is driven low,
+whatever the level bit said, and the state machine blocks on the next word,
+so off is the resting state in hardware: a Python crash mid-pulse cannot
+leave a LED on. A dark capture sends nothing.
 
 Wiring: the configured pins carry a logic level to the LED stages. The pads
 are switched to their 12 mA drive, the most a RP2350 GPIO delivers.
@@ -41,7 +50,7 @@ _sleep_ms = time.sleep_ms  # type: ignore[attr-defined]
 
 # Reported in the info record as pio.prog. Bump it whenever the program or
 # the layout of its FIFO words changes.
-PROG = "led_pwm_gate/2"
+PROG = "led_pwm_gate/3"
 
 # Pad control block (PADS_BANK0 in the RP2350 datasheet): a bank-wide
 # register, then one 32 bit register per GPIO. Drive strength sits in bits
@@ -68,6 +77,14 @@ _PERIOD_OVERHEAD = const(8)
 # bit 15 between them is the level of the low phase.
 _MAX_HIGH_COUNT = const(0x7FFF)
 _LEVEL_BIT = const(1 << 15)
+
+# A dark phase runs its countdown plus this many cycles of the instructions
+# around it, 0.3 us at 10 MHz, which the word does not correct for.
+_DARK_OVERHEAD = const(3)
+
+# Words per pulse, and the depth of the joined TX FIFO they are queued into.
+WORDS_PER_PULSE = const(5)
+_FIFO_DEPTH = const(8)
 
 
 def set_drive_12ma(gpio: int) -> None:
@@ -140,18 +157,39 @@ def pwm_word(duty: float, period: int) -> tuple:
 
 def phase_word(ms: int, pwm_hz: int) -> int:
     """
-    Encodes a phase length as the number of PWM periods, minus one.
+    Encodes a lit phase as its number of PWM periods, 0 for no phase.
 
     :param ms: Phase length in milliseconds
     :param pwm_hz: PWM frequency, a multiple of 1000
     :return: The FIFO word
     :rtype: int
-    :raises ValueError: If the phase is shorter than one period
+    :raises ValueError: If the phase is negative
     """
-    periods = ms * pwm_hz // 1000
-    if periods < 1:
-        raise ValueError("phase shorter than one PWM period")
-    return periods - 1
+    if ms < 0:
+        raise ValueError("phase shorter than nothing")
+    return ms * pwm_hz // 1000
+
+
+def dark_word(ms: int, pio_hz: int) -> int:
+    """
+    Encodes a dark phase as the state machine cycles it counts down.
+
+    The countdown loop takes one cycle per count and runs the count plus
+    one times, so the word is one less than the cycles, and 0 ms is the
+    shortest dark phase the program has, a few cycles.
+
+    :param ms: Phase length in milliseconds
+    :param pio_hz: State machine clock
+    :return: The FIFO word
+    :rtype: int
+    :raises ValueError: If the phase is negative or exceeds the counter
+    """
+    if ms < 0:
+        raise ValueError("phase shorter than nothing")
+    cycles = ms * pio_hz // 1000
+    if cycles > 0xFFFFFFFF:
+        raise ValueError("dark phase exceeds the 32 bit countdown")
+    return max(cycles - 1, 0)
 
 
 def describe(pwm_hz: int, pins: dict = LED_PIN_ID, pio_hz: int = LED_PIO_HZ) -> dict:
@@ -187,20 +225,30 @@ def describe(pwm_hz: int, pins: dict = LED_PIN_ID, pio_hz: int = LED_PIO_HZ) -> 
 # =====================================================================
 
 
-# The pin is both the set and the out pin: set drives the high phase, out
-# writes the level bit for the low phase, at the place set(pins, 0) held in
-# version 1, so a period still takes the same number of cycles.
+# The pin is the set, out and side-set pin at once: set drives the high
+# phase, out writes the level bit for the low phase, and side-set drops the
+# pin at the start of a dark phase in the same instruction that starts the
+# countdown, which keeps the program inside the 32 instruction memory. The
+# TX FIFO is joined to 8 words so a pulse's five words and a steady pulse
+# queued behind them never block the caller.
 @rp2.asm_pio(
     set_init=rp2.PIO.OUT_LOW,
     out_init=rp2.PIO.OUT_LOW,
+    sideset_init=rp2.PIO.OUT_LOW,
     out_shiftdir=rp2.PIO.SHIFT_RIGHT,
+    fifo_join=rp2.PIO.JOIN_TX,
 )
 def _led_pwm_gate():
-    pull(block)  # word 1: high cycles | level << 15 | low cycles << 16
+    pull(block).side(0)  # word 1: high cycles | level << 15 | low cycles << 16
     mov(isr, osr)  # kept for the whole capture
-    pull(block)  # word 2: settle periods - 1
+    pull(block)  # word 2: gap cycles - 1
+    mov(x, osr)
+    label("gap")
+    jmp(x_dec, "gap")
+    pull(block)  # word 3: settle periods
     mov(y, osr)
     label("settle")
+    jmp(not_y, "settled")
     mov(osr, isr)
     out(x, 15)
     set(pins, 1)
@@ -211,10 +259,16 @@ def _led_pwm_gate():
     label("settle_off")
     jmp(x_dec, "settle_off")
     jmp(y_dec, "settle")
-    irq(rel(0))  # settled: the CPU may start the integration
-    pull(block)  # word 3: hold periods - 1
+    label("settled")
+    pull(block)  # word 4: delay cycles - 1
+    mov(x, osr).side(0)  # off even after full on
+    label("delay")
+    jmp(x_dec, "delay")
+    irq(rel(0))  # the CPU may start the integration
+    pull(block)  # word 5: hold periods
     mov(y, osr)
     label("hold")
+    jmp(not_y, "done")
     mov(osr, isr)
     out(x, 15)
     set(pins, 1)
@@ -225,6 +279,7 @@ def _led_pwm_gate():
     label("hold_off")
     jmp(x_dec, "hold_off")
     jmp(y_dec, "hold")
+    label("done")
     set(pins, 0)  # off even after full on; wraps to the next capture
 
 
@@ -241,7 +296,7 @@ class LedChannel:
     :type led_id: str
     :ivar pin_id: GPIO number the LED stage is wired to
     :type pin_id: int
-    :ivar settled: True once the latest pulse has passed its settle phase
+    :ivar settled: True once the latest pulse has passed its delay phase
     :type settled: bool
     """
 
@@ -263,19 +318,28 @@ class LedChannel:
         self.settled = False
         self._sm_id = sm_id
         self._pio_hz = pio_hz
-        self._sm = rp2.StateMachine(
-            sm_id,
-            _led_pwm_gate,
-            freq=pio_hz,
-            set_base=Pin(pin_id),
-            out_base=Pin(pin_id),
-        )
+        self._sm = rp2.StateMachine(sm_id, _led_pwm_gate, **self._sm_args())
         self._sm.irq(self._on_settled)
         self._sm.active(1)
 
+    def _sm_args(self) -> dict:
+        """
+        The state machine's clock and pin mapping, for init and re-init.
+
+        :return: Keyword arguments of rp2.StateMachine
+        :rtype: dict
+        """
+        pin = Pin(self.pin_id)
+        return {
+            "freq": self._pio_hz,
+            "set_base": pin,
+            "out_base": pin,
+            "sideset_base": pin,
+        }
+
     def _on_settled(self, _sm) -> None:
         """
-        Runs as a soft IRQ when the state machine ends the settle phase.
+        Runs as a soft IRQ when the state machine ends the delay phase.
 
         Only sets the flag; the I2C work that follows belongs in the main
         loop, not in an interrupt.
@@ -285,18 +349,22 @@ class LedChannel:
         """
         self.settled = True
 
-    def pulse(self, period: int, settle: int, hold: int) -> None:
+    def pulse(self, period: int, gap: int, settle: int, delay: int, hold: int) -> None:
         """
         Queues one pulse. Returns at once; the state machine does the rest.
 
         :param period: Period word from pwm_word()
+        :param gap: Gap word from dark_word()
         :param settle: Settle phase word from phase_word()
+        :param delay: Delay word from dark_word()
         :param hold: Hold phase word from phase_word()
         :return: None
         """
         self.settled = False
         self._sm.put(period)
+        self._sm.put(gap)
         self._sm.put(settle)
+        self._sm.put(delay)
         self._sm.put(hold)
 
     def off(self) -> None:
@@ -309,12 +377,7 @@ class LedChannel:
         :return: None
         """
         self._sm.active(0)
-        self._sm.init(
-            _led_pwm_gate,
-            freq=self._pio_hz,
-            set_base=Pin(self.pin_id),
-            out_base=Pin(self.pin_id),
-        )
+        self._sm.init(_led_pwm_gate, **self._sm_args())
         self._sm.exec("set(pins, 0)")
         self._sm.irq(self._on_settled)
         self.settled = False
@@ -381,28 +444,36 @@ class Leds:
     # Captures
     # =================================================================
 
-    def illuminate(self, led: dict, settle_ms: int, on_ms: int) -> dict:
+    def illuminate(
+        self, led: dict, gap_ms: int, settle_ms: int, delay_ms: int, on_ms: int
+    ) -> dict:
         """
         Starts one capture's illumination on every LED with a duty above 0.
 
         Returns at once. Call wait_settled() before starting the sensor and
         wait_done() before the next illumination, so captures never overlap
         and a dark capture really is dark. A steady light left on by
-        sustain() is cut first, for the same reason.
+        sustain() is cut first, for the same reason, and the gap then
+        separates it from the capture like any pulse before.
 
         :param led: Duty cycle setpoint per LED ID; missing IDs count as 0
+        :param gap_ms: Every LED off before the pulse
         :param settle_ms: LED on time before the IRQ
+        :param delay_ms: LED off time between the settle phase and the IRQ
         :param on_ms: LED on time after the IRQ
         :return: Duty per LED ID as the hardware will run it, for the record
         :rtype: dict
-        :raises ValueError: If a phase is shorter than one PWM period
+        :raises ValueError: If a phase is negative
         """
+        gap = dark_word(gap_ms, self.pio_hz)
         settle = phase_word(settle_ms, self.pwm_hz)
+        delay = dark_word(delay_ms, self.pio_hz)
         hold = phase_word(on_ms, self.pwm_hz)
         for channel in self._steady:
             channel.off()
         self._steady = []
 
+        now = _ticks_ms()
         setpoints = {}
         lit = []
         for led_id, channel in self._channels.items():
@@ -411,31 +482,30 @@ class Leds:
                 setpoints[led_id] = 0.0
                 continue
             period, actual = pwm_word(duty, self._period)
-            channel.pulse(period, settle, hold)
+            channel.pulse(period, gap, settle, delay, hold)
             setpoints[led_id] = round(actual, 4)
             lit.append(channel)
 
-        now = _ticks_ms()
         self._lit = lit
-        self._settle_at = _ticks_add(now, settle_ms)
-        self._done_at = _ticks_add(now, settle_ms + on_ms)
+        self._settle_at = _ticks_add(now, gap_ms + settle_ms + delay_ms)
+        self._done_at = _ticks_add(self._settle_at, on_ms)
         return setpoints
 
     def sustain(self, led: dict, ms: int) -> None:
         """
         Keeps LEDs on after the running capture, for a steady profile.
 
-        The pulse is queued behind the capture's, whose last FIFO word the
-        state machine took at the settle IRQ, so the three words fit and the
-        pin goes over with a few PIO cycles low. Returns at once and leaves
-        wait_done() bound to the capture. The state machine switches the
-        LED off after ms on its own, so a loop that stops cannot leave it on;
-        the next illuminate() or off() cuts it before that.
+        The pulse is queued behind the capture's, which has taken its words
+        by the time the capture is read, so the five words fit the joined
+        FIFO and the pin goes over with a few PIO cycles low. Returns at
+        once and leaves wait_done() bound to the capture. The state machine
+        switches the LED off after ms on its own, so a loop that stops cannot
+        leave it on; the next illuminate() or off() cuts it before that.
 
         :param led: Duty cycle setpoint per LED ID; missing IDs count as 0
         :param ms: Longest time the LEDs stay on
         :return: None
-        :raises ValueError: If ms is shorter than one PWM period
+        :raises ValueError: If ms is negative
         """
         hold = phase_word(ms, self.pwm_hz)
         for led_id, channel in self._channels.items():
@@ -443,16 +513,17 @@ class Leds:
             if duty <= 0:
                 continue
             period, _ = pwm_word(duty, self._period)
-            # A settle phase of one period; nothing waits for its IRQ.
-            channel.pulse(period, 0, hold)
+            # No gap, settle or delay; the IRQ fires at once and nothing
+            # waits for it.
+            channel.pulse(period, 0, 0, 0, hold)
             self._steady.append(channel)
 
     def wait_settled(self, timeout_ms: int) -> bool:
         """
-        Blocks until every lit channel reports its settle phase.
+        Blocks until every lit channel reports its IRQ.
 
-        A dark capture has nothing to report, so it waits out the settle
-        time instead, which keeps the capture timing uniform.
+        A dark capture has nothing to report, so it waits out its gap
+        instead, which keeps the capture timing uniform.
 
         :param timeout_ms: Longest wait after the settle time
         :return: True once settled, False on timeout
@@ -525,25 +596,33 @@ class Leds:
 
 def self_test(pulses: int = 3) -> None:
     """
-    Pulses every LED in turn and reports whether the settle IRQ arrives.
+    Pulses every LED in turn and reports whether the IRQ arrives.
 
     Not run on import. Call it explicitly, or run this module directly. The
     860 nm LED is invisible to the eye; a phone camera shows it as a faint
-    violet, and 1.5 V across a 150 Ohm series resistor means 10 mA flow.
+    violet. Every LED gets ungated pulses first, then gated ones, whose IRQ
+    arrives after the pin has dropped.
 
-    :param pulses: Pulses per LED
+    :param pulses: Pulses per LED and mode
     :return: None
     """
     leds = Leds()
     print(leds.info())
     try:
         for led_id in leds._channels:
-            for i in range(pulses):
-                setpoints = leds.illuminate({led_id: 1.0}, 20, 200)
-                settled = leds.wait_settled(50)
-                print(f"{led_id} pulse {i + 1}: {setpoints} settled={settled}")
-                leds.wait_done()
-                time.sleep(1)
+            for gated in (False, True):
+                for i in range(pulses):
+                    if gated:
+                        setpoints = leds.illuminate({led_id: 1.0}, 20, 200, 5, 0)
+                    else:
+                        setpoints = leds.illuminate({led_id: 1.0}, 20, 20, 0, 200)
+                    settled = leds.wait_settled(50)
+                    print(
+                        f"{led_id} {'gated' if gated else 'lit'} pulse {i + 1}: "
+                        f"{setpoints} settled={settled}"
+                    )
+                    leds.wait_done()
+                    time.sleep(1)
     finally:
         leds.deinit()
 

@@ -50,8 +50,8 @@ class FakeLeds:
         self.sustained = []
         self.cut = False
 
-    def illuminate(self, led, settle_ms, on_ms):
-        self.calls.append((dict(led), settle_ms, on_ms))
+    def illuminate(self, led, gap_ms, settle_ms, delay_ms, on_ms):
+        self.calls.append((dict(led), gap_ms, settle_ms, delay_ms, on_ms))
         return {"nir": 0.0, "blue": 0.0, "vis": 0.0} | {
             k: v for k, v in led.items() if v > 0
         }
@@ -101,16 +101,40 @@ def test_runs_every_capture_in_order(profile):
     leds, sensor = FakeLeds(), FakeSensor()
     result = Cycle(leds, sensor, profile).run()
 
-    assert [c["ill"] for c in result] == ["dark", "nir", "blue", "vis"]
+    assert [c["ill"] for c in result] == ["dark", "nir", "dark", "blue", "vis"]
     assert [c["led"] for c in result] == [
         {"nir": 0.0, "blue": 0.0, "vis": 0.0},
         {"nir": 1.0, "blue": 0.0, "vis": 0.0},
+        {"nir": 0.0, "blue": 0.0, "vis": 0.0},
         {"nir": 0.0, "blue": 1.0, "vis": 0.0},
-        {"nir": 0.0, "blue": 0.0, "vis": 1.0},
+        {"nir": 0.0, "blue": 0.0, "vis": 0.125},
     ]
-    assert sensor.started == [(5, 29, 599), (5, 29, 599), (5, 29, 599), (2, 29, 599)]
-    assert leds.calls[1] == ({"nir": 1.0, "blue": 0.0, "vis": 0.0}, 20, 200)
+    assert sensor.started == [
+        (5, 29, 3999),
+        (5, 29, 3999),
+        (5, 29, 599),
+        (5, 29, 599),
+        (5, 29, 599),
+    ]
+    assert leds.calls[0] == ({"nir": 0.0, "blue": 0.0, "vis": 0.0}, 100, 0, 0, 0)
+    assert leds.calls[1] == ({"nir": 1.0, "blue": 0.0, "vis": 0.0}, 100, 20, 0, 1020)
+    assert leds.calls[2] == ({"nir": 0.0, "blue": 0.0, "vis": 0.0}, 100, 0, 0, 0)
+    assert leds.calls[4] == ({"nir": 0.0, "blue": 0.0, "vis": 0.125}, 100, 20, 0, 170)
+    assert [c["gated"] for c in result] == [False] * 5
     assert not leds.cut
+
+
+def test_gated_capture_is_flagged_and_queued_with_its_delay():
+    leds = FakeLeds()
+    result = Cycle(leds, FakeSensor(), Profile.load("fluor_blue")).run()
+    assert [(c["ill"], c["gated"]) for c in result] == [
+        ("dark", False),
+        ("blue", False),
+        ("blue", True),
+    ]
+    assert leds.calls[2] == ({"nir": 0.0, "blue": 1.0, "vis": 0.0}, 500, 200, 5, 0)
+    assert result[2]["led"] == {"nir": 0.0, "blue": 1.0, "vis": 0.0}
+    assert result[2]["gain"] == 11
 
 
 def test_dt_grows_with_the_exposure(profile, ticks):
@@ -120,8 +144,9 @@ def test_dt_grows_with_the_exposure(profile, ticks):
     assert all(later - earlier >= 150 for earlier, later in zip(dts, dts[1:]))
 
 
-def test_record_passes_the_data_spec(profile):
-    result = Cycle(FakeLeds(), FakeSensor(), profile).run()
+@pytest.mark.parametrize("name", ["standard", "fluor_blue"])
+def test_record_passes_the_data_spec(name):
+    result = Cycle(FakeLeds(), FakeSensor(), Profile.load(name)).run()
     record = json.loads(json.dumps(DATA_EXAMPLE))
     record["m"]["tcs3448"] = result
     parse_record(json.dumps(record))

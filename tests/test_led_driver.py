@@ -7,7 +7,14 @@ capture cycle relies on.
 """
 
 import pytest
-from drivers.leds import PROG, Leds, period_cycles, phase_word, pwm_word
+from drivers.leds import (
+    PROG,
+    Leds,
+    dark_word,
+    period_cycles,
+    phase_word,
+    pwm_word,
+)
 
 PIO_HZ = 10_000_000
 PWM_HZ = 10_000
@@ -78,13 +85,33 @@ class TestPwmWord:
 
 
 class TestPhaseWord:
-    def test_counts_periods_minus_one(self):
-        assert phase_word(20, PWM_HZ) == 199
-        assert phase_word(1, 1_000) == 0
+    def test_counts_periods(self):
+        assert phase_word(20, PWM_HZ) == 200
+        assert phase_word(1, 1_000) == 1
 
-    def test_rejects_less_than_one_period(self):
-        with pytest.raises(ValueError, match="shorter than one"):
-            phase_word(0, PWM_HZ)
+    def test_no_phase_is_zero_periods(self):
+        assert phase_word(0, PWM_HZ) == 0
+
+    def test_rejects_a_negative_phase(self):
+        with pytest.raises(ValueError, match="shorter than nothing"):
+            phase_word(-1, PWM_HZ)
+
+
+class TestDarkWord:
+    def test_counts_cycles_minus_one(self):
+        assert dark_word(20, PIO_HZ) == 200_000 - 1
+        assert dark_word(1, PIO_HZ) == 10_000 - 1
+
+    def test_no_phase_is_the_shortest_countdown(self):
+        assert dark_word(0, PIO_HZ) == 0
+
+    def test_rejects_a_negative_phase(self):
+        with pytest.raises(ValueError, match="shorter than nothing"):
+            dark_word(-1, PIO_HZ)
+
+    def test_rejects_more_than_the_counter_holds(self):
+        with pytest.raises(ValueError, match="32 bit"):
+            dark_word(500_000, PIO_HZ)
 
 
 @pytest.fixture
@@ -94,34 +121,58 @@ def leds():
 
 class TestLeds:
     def test_illuminate_reports_what_the_hardware_runs(self, leds):
-        setpoints = leds.illuminate({"nir": 1.0}, 20, 200)
+        setpoints = leds.illuminate({"nir": 1.0}, 20, 20, 0, 200)
         assert setpoints == {"nir": 1.0, "blue": 0.0, "vis": 0.0}
 
     def test_illuminate_reports_a_dimmed_duty(self, leds):
-        setpoints = leds.illuminate({"vis": 0.2}, 20, 200)
+        setpoints = leds.illuminate({"vis": 0.2}, 20, 20, 0, 200)
         assert setpoints == {"nir": 0.0, "blue": 0.0, "vis": 0.2}
 
-    def test_dark_settles_by_waiting_out_the_settle_time(self, leds, ticks):
-        assert leds.illuminate({}, 20, 200) == {"nir": 0.0, "blue": 0.0, "vis": 0.0}
+    def test_illuminate_queues_the_five_words_in_phase_order(self, leds):
+        pulses = []
+        leds._channels["nir"].pulse = lambda *words: pulses.append(words)
+        leds.illuminate({"nir": 0.5}, 100, 20, 5, 200)
+        period, _ = pwm_word(0.5, 1000)
+        assert pulses == [
+            (
+                period,
+                dark_word(100, PIO_HZ),
+                phase_word(20, PWM_HZ),
+                dark_word(5, PIO_HZ),
+                phase_word(200, PWM_HZ),
+            )
+        ]
+
+    def test_dark_settles_by_waiting_out_its_gap(self, leds, ticks):
+        assert leds.illuminate({}, 20, 0, 0, 0) == {"nir": 0.0, "blue": 0.0, "vis": 0.0}
         assert leds.wait_settled(50) is True
+        assert ticks.now == 20
+        leds.wait_done()
         assert ticks.now == 20
 
     def test_lit_channel_waits_for_its_irq(self, leds, ticks):
-        leds.illuminate({"blue": 0.5}, 20, 200)
+        leds.illuminate({"blue": 0.5}, 20, 20, 0, 200)
         assert leds.wait_settled(50) is False
-        assert ticks.now > 70  # settle time plus the timeout
+        assert ticks.now > 90  # gap and settle time plus the timeout
         leds._channels["blue"].settled = True
         assert leds.wait_settled(50) is True
 
     def test_wait_done_runs_to_the_end_of_the_hold(self, leds, ticks):
-        leds.illuminate({"vis": 0.2}, 20, 200)
+        leds.illuminate({"vis": 0.2}, 20, 20, 0, 200)
         leds.wait_done()
-        assert ticks.now == 220
+        assert ticks.now == 240
         leds.wait_done()  # idempotent
-        assert ticks.now == 220
+        assert ticks.now == 240
+
+    def test_gated_capture_is_done_at_its_irq(self, leds, ticks):
+        leds.illuminate({"blue": 1.0}, 100, 200, 5, 0)
+        leds._channels["blue"].settled = True
+        assert leds.wait_settled(50) is True
+        leds.wait_done()
+        assert ticks.now == 305
 
     def test_off_forgets_the_running_capture(self, leds, ticks):
-        leds.illuminate({"nir": 1.0}, 20, 200)
+        leds.illuminate({"nir": 1.0}, 20, 20, 0, 200)
         leds.off()
         leds.wait_done()
         assert ticks.now == 0
@@ -129,23 +180,23 @@ class TestLeds:
     def test_sustain_queues_a_pulse_without_holding_wait_done(self, leds, ticks):
         pulses = []
         leds._channels["blue"].pulse = lambda *words: pulses.append(words)
-        leds.illuminate({"blue": 1.0}, 20, 200)
+        leds.illuminate({"blue": 1.0}, 20, 20, 0, 200)
         leds.sustain({"nir": 0.0, "blue": 1.0, "vis": 0.0}, 5000)
         period, _ = pwm_word(1.0, 1000)
-        assert pulses[-1] == (period, 0, phase_word(5000, PWM_HZ))
+        assert pulses[-1] == (period, 0, 0, 0, phase_word(5000, PWM_HZ))
         leds.wait_done()
-        assert ticks.now == 220  # the capture's pulse, not the steady one
+        assert ticks.now == 240  # the capture's pulse, not the steady one
 
     def test_next_illumination_cuts_the_steady_light(self, leds):
         cut = []
         for led_id, channel in leds._channels.items():
             channel.off = lambda led_id=led_id: cut.append(led_id)
-        leds.illuminate({"nir": 1.0}, 20, 200)
+        leds.illuminate({"nir": 1.0}, 20, 20, 0, 200)
         leds.sustain({"nir": 1.0}, 5000)
         assert cut == []
-        leds.illuminate({}, 20, 200)
+        leds.illuminate({}, 20, 0, 0, 0)
         assert cut == ["nir"]
-        leds.illuminate({}, 20, 200)
+        leds.illuminate({}, 20, 0, 0, 0)
         assert cut == ["nir"]  # cut once
 
     def test_off_forgets_the_steady_light(self, leds):

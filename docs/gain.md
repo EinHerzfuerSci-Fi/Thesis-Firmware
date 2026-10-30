@@ -167,9 +167,10 @@ LED:
 - **Das Umgebungslicht kann sich schnell ändern**, zum Beispiel durch Wolken
   oder Raumlicht.
 - **Die dark-Capture misst genau dieses Umgebungslicht**, und zwar im selben
-  Zyklus kurz vor den beleuchteten Captures. Die Spec verlangt pro Zyklus genau
-  eine dark-Capture, und das Profil `agc_dark` muss sie an den Anfang stellen
-  (`run_profile`).
+  Zyklus kurz vor den beleuchteten Captures. Die Spec verlangt pro Zyklus
+  mindestens eine dark-Capture; die Vorhersage nimmt für jede beleuchtete
+  Capture die jüngste dark-Capture davor, und das Profil `agc_dark` muss mit
+  einer beginnen (`run_profile`).
 
 **Vorhersage** für jede Stufe `s` einer beleuchteten Capture, pro Kanal:
 
@@ -222,7 +223,13 @@ hätte nir auf 64x gelassen und gesättigt, Variante 2 wählt 16x.
 ## Variante 3: fester Gain
 
 Jede Capture misst mit dem Gain, den das Profil nennt. Im Profil `standard`
-sind das 16x für dark, nir und blue und 2x für vis.
+ist das 16x für alle vier Captures; vis ist dafür per PWM auf 1/8 gedimmt,
+was derselben Belichtung entspricht wie zuvor 2x bei vollem Duty. So zieht
+jede dark-Capture ohne Gain-Verhältnis ab. Die erste
+dark-Capture misst mit der Integrationszeit der nir-Capture (30 × 4000
+Schritte, rund 334 ms je SMUX-Zyklus), dem schwächsten Signal; vor blue und
+vis (30 × 600 Schritte) steht eine zweite dark-Capture mit deren
+Integrationszeit, so dass keine Capture ihre Referenz skalieren muss.
 
 **Warum der feste Gain als Referenz dient:**
 

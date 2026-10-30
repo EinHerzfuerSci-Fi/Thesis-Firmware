@@ -1,15 +1,18 @@
 """
 One measurement cycle of the spectral sensor under the profile's illuminations.
 
-For every capture of the profile: light the LEDs, wait for the PIO's settle
-IRQ, start the sensor, wait out its exposure, read, and wait for the LEDs
-to switch off before the next one. A steady profile keeps the last
-capture's LEDs on until the next cycle begins. The result is the tcs3448 list of a data
-record. The gain of each capture comes from the profile's gain control (see
-gain.py), which sees every capture of the cycle in turn, the dark one first
-when it predicts from it. Any failure along the way cuts the LEDs and gives
-None, which the record carries as the sensor not responding; a half cycle
-would pass as a measurement in the analysis.
+For every capture of the profile: queue its phases on the LED gate (gap in
+the dark, settle lit, delay dark), wait for the PIO's IRQ at the end of the
+delay, start the sensor, wait out its exposure, read, and wait for the LEDs
+to switch off before the next one. A gated capture's LEDs are already off
+at the IRQ, so the sensor sees only what lingers after the pulse. A steady
+profile keeps the last capture's LEDs on until the next cycle begins. The
+result is the tcs3448 list of a data record. The gain of each capture comes
+from the profile's gain control (see gain.py), which sees every capture of
+the cycle in turn and, when it predicts, the most recent dark before each. Any failure
+along the way cuts the LEDs and gives None, which the record carries as the
+sensor not responding; a half cycle would pass as a measurement in the
+analysis.
 """
 
 import time
@@ -24,6 +27,7 @@ from datenspec_const import (
     F_CIE_Y,
     F_DT,
     F_GAIN,
+    F_GATED,
     F_ILL,
     F_LED,
     F_LUX,
@@ -41,8 +45,8 @@ _ticks_add = time.ticks_add  # type: ignore[attr-defined]
 _ticks_diff = time.ticks_diff  # type: ignore[attr-defined]
 _sleep_ms = time.sleep_ms  # type: ignore[attr-defined]
 
-# Longest wait for the settle IRQ beyond the settle time, and for the sensor
-# beyond its exposure. Both are generous: on a working device neither is hit.
+# Longest wait for the gate's IRQ beyond the end of the delay phase, and for
+# the sensor beyond its exposure. Both are generous: on a working device neither is hit.
 SETTLE_TIMEOUT_MS = 50
 READ_TIMEOUT_MS = 100
 
@@ -102,7 +106,11 @@ class Cycle:
             watchdog.feed()
             self.leds.wait_done()
             setpoints = self.leds.illuminate(
-                capture.led, capture.settle_ms, capture.on_ms
+                capture.led,
+                capture.gap_ms,
+                capture.settle_ms,
+                capture.delay_ms,
+                capture.on_ms,
             )
             if not self.leds.wait_settled(SETTLE_TIMEOUT_MS):
                 self._abort(f"{capture.ill}: no settle IRQ from the LED gate")
@@ -122,6 +130,7 @@ class Cycle:
 
             captured = {
                 F_ILL: capture.ill,
+                F_GATED: capture.gated,
                 F_LED: setpoints,
                 F_DT: dt,
                 F_GAIN: gain_index,

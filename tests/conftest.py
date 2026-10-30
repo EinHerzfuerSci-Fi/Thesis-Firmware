@@ -64,6 +64,9 @@ class _Pio(_Peripheral):
     OUT_HIGH = 3
     SHIFT_LEFT = 0
     SHIFT_RIGHT = 1
+    JOIN_NONE = 0
+    JOIN_TX = 1
+    JOIN_RX = 2
 
 
 def _install_stubs() -> None:
