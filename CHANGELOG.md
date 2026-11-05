@@ -1,3 +1,9 @@
+## v2.1.0 (2026-11-05)
+
+### Feat
+
+- TCS3448 read latched to ASTATUS, one-shot engine and INT data ready
+
 ## v2.0.0 (2026-10-30)
 
 ### BREAKING CHANGE
