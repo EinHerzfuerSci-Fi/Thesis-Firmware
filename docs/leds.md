@@ -175,8 +175,12 @@ kein Feld dafür; nur der Profilname zeigt es.
 
 `Cycle.run()` nimmt jedes Capture des Profils einmal: auf das Ende des vorigen
 Pulses warten, die Phasen einreihen, auf den IRQ am Ende der Verzögerung
-warten, `TCS3448.start()` mit Gain und Integrationsregistern, die Belichtung
-abwarten, lesen. Bei einem gated Capture ist die LED beim IRQ schon aus. Das
+warten, `TCS3448.start()` mit Gain und Integrationsregistern, auf die Daten
+warten (`TCS3448.wait_ready()`: die Belichtung abschlafen, oder mit verdrahtetem
+`TCS3448_PIN_INT` die Data-Ready-Flanke des Chips), lesen. Gelesen wird per
+ASTATUS-Latch (Datenblatt 10.2.7), danach hält `measure()` die ALS-Engine an,
+damit der Chip die Register nicht gruppenweise mit einem vierten SMUX-Zyklus
+überschreibt, bevor das nächste `start()` kommt. Bei einem gated Capture ist die LED beim IRQ schon aus. Das
 Ergebnis ist die `tcs3448`-Liste eines Data-Records mit `ill`, `gated`,
 `led`, `dt`, `gain`,
 `atime`, `astep`, `raw`, `sat` und den abgeleiteten Farbwerten. Scheitert ein

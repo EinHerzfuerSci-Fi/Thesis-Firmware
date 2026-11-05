@@ -34,6 +34,8 @@ class _Peripheral:
     OUT = 0
     IN = 1
     PULL_UP = 2
+    IRQ_FALLING = 4
+    IRQ_RISING = 8
 
     def __init__(self, *args, **kwargs):
         pass
@@ -69,6 +71,32 @@ class _Pio(_Peripheral):
     JOIN_RX = 2
 
 
+class _TcsData:
+    """rtrobot_tcs3448.TCS3448Data: the channel and colour fields, zeroed."""
+
+    def __init__(self):
+        for name in (
+            "f1",
+            "f2",
+            "f3",
+            "f4",
+            "f5",
+            "f6",
+            "f7",
+            "f8",
+            "fz",
+            "fy",
+            "fxl",
+            "nir",
+            "vis_1",
+            "vis_2",
+            "vis_3",
+        ):
+            setattr(self, name, 0)
+        self.x = self.y = self.z = 0.0
+        self.cie_x = self.cie_y = self.lux = self.cct = 0.0
+
+
 def _install_stubs() -> None:
     _module(
         "micropython",
@@ -99,7 +127,26 @@ def _install_stubs() -> None:
     # drivers.tcs3448 reads two of its class constants at import time.
     _module(
         "rtrobot_tcs3448",
-        TCS3448=type("TCS3448", (), {"OPERAT_MODE_PON": 1, "OPERAT_MODE_ALS_EN": 2}),
+        TCS3448=type(
+            "TCS3448",
+            (),
+            {
+                "OPERAT_MODE_PON": 1,
+                "OPERAT_MODE_ALS_EN": 2,
+                "REG_ENABLE": 0x80,
+                "REG_STATUS": 0x93,
+                "REG_ASTATUS": 0x94,
+                "REG_CFG_20": 0xD6,
+                "REG_PERS": 0xCF,
+                "RTROBOT_ENABLE": 1,
+                "RTROBOT_DISABLE": 0,
+                "INTENAB_MODE_ALS_IEN": 3,
+                "AUTO_SMUX_MODE_6_CHAN": 0,
+                "AUTO_SMUX_MODE_12_CHAN": 2,
+                "AUTO_SMUX_MODE_18_CHAN": 3,
+            },
+        ),
+        TCS3448Data=_TcsData,
     )
     _module("ubinascii", hexlify=binascii.hexlify)
     _module(

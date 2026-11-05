@@ -4,6 +4,7 @@ list it returns is a tcs3448 field the data spec accepts.
 """
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -72,18 +73,30 @@ class FakeLeds:
 class FakeSensor:
     """Answers after a fixed number of polls, with the reading given."""
 
-    def __init__(self, present=True, polls=2, reading=READING, starts=True):
+    def __init__(
+        self, present=True, polls=2, reading=READING, starts=True, resets=False
+    ):
         self.present = present
         self.polls = polls
         self.reading = reading
         self.starts = starts
         self.started = []
+        self.resets = 0
+        self._reset_next = resets
         self._left = 0
 
     def start(self, gain, atime, astep):
         self.started.append((gain, atime, astep))
         self._left = self.polls
+        if self._reset_next:
+            self._reset_next = False
+            self.resets += 1
+            return False
         return self.starts
+
+    def wait_ready(self, exposure_ms, timeout_ms):
+        time.sleep_ms(int(exposure_ms))
+        return True
 
     def measure(self):
         if self._left > 0:
@@ -183,6 +196,16 @@ def test_abort_reports_through_on_error_after_the_leds_are_cut(profile):
     reason, cut_first = seen[0]
     assert "sensor did not start" in reason
     assert cut_first
+
+
+def test_reset_sensor_aborts_and_says_so(profile):
+    leds = FakeLeds()
+    seen = []
+    cycle = Cycle(leds, FakeSensor(resets=True), profile, on_error=seen.append)
+    assert cycle.run() is None
+    assert len(seen) == 1
+    assert "sensor had reset" in seen[0]
+    assert leds.cut
 
 
 def test_absent_sensor_is_not_an_abort(profile):

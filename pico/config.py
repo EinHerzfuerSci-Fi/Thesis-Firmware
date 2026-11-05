@@ -345,11 +345,19 @@ DS18B20_POWER_ON_VALUE = 85.0
 # TCS3448
 
 # Spectral sensor on I2C. The module carries its own bus pull-ups, so only the
-# four lines GND, VCC, SCL, SDA are wired. I2C0 puts SDA on GP4 and SCL on GP5;
-# the pair is fixed by the hardware, an arbitrary pin cannot be used.
+# four lines GND, VCC, SCL, SDA are wired, plus INT where it is used. I2C0
+# puts SDA on GP4 and SCL on GP5; the pair is fixed by the hardware, an
+# arbitrary pin cannot be used.
 TCS3448_I2C_ID = _device("TCS3448_I2C_ID", 0)
 TCS3448_PIN_SDA = _device("TCS3448_PIN_SDA", 4)
 TCS3448_PIN_SCL = _device("TCS3448_PIN_SCL", 5)
+
+# The chip's INT pin, if wired: open drain, active low, pulled up by the
+# Pico's internal pull-up (the chip's digital pins take up to 3.6 V). With it
+# the capture waits for the chip's own data-ready edge instead of sleeping
+# the nominal exposure and polling. None leaves the capture polling; the
+# module must break the pin out for this to be an option.
+TCS3448_PIN_INT = _device("TCS3448_PIN_INT", None)
 TCS3448_I2C_FREQ_HZ = 100_000
 TCS3448_I2C_ADDRESS = 0x59
 

@@ -44,6 +44,7 @@ are the defaults in [`pico/config.py`](pico/config.py); the ones marked
 | DS18B20 data | 0 | external 4.7 kΩ pull-up to 3V3, the internal one is too weak; *per device* |
 | TCS3448 SDA | 4 | I2C0, fixed pair; the module has its own pull-ups; *per device* |
 | TCS3448 SCL | 5 | |
+| TCS3448 INT | – | optional, `TCS3448_PIN_INT`; open drain, active low, internal pull-up; data-ready edge for the capture; *per device* |
 | SD SCK | 10 | SPI1, has to be an SPI1 pin; *per device* |
 | SD MOSI | 11 | |
 | SD MISO | 12 | |

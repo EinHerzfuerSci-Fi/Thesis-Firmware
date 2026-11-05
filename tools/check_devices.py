@@ -48,8 +48,11 @@ def overridable(config: Path = CONFIG) -> dict:
 def _type_ok(value: object, expected: type) -> bool:
     # bool is a subclass of int, so isinstance alone would let True through
     # as a pin number. An int where a float is expected is fine: 42 for 42.0.
+    # A None default is an optional pin, which a device may wire: int or None.
     if expected is float:
         return type(value) in (int, float)
+    if expected is type(None):
+        return value is None or type(value) is int
     return type(value) is expected
 
 
@@ -91,9 +94,11 @@ def check(path: Path, allowed: dict | None = None) -> list:
         if name not in allowed:
             errors.append(f"{where}: {name} cannot be overridden from devices.py")
         elif not _type_ok(value, allowed[name]):
+            expected = allowed[name].__name__
+            if allowed[name] is type(None):
+                expected = "int or None"
             errors.append(
-                f"{where}: {name} must be {allowed[name].__name__},"
-                f" got {type(value).__name__}"
+                f"{where}: {name} must be {expected}, got {type(value).__name__}"
             )
         if name in seen:
             errors.append(f"{where}: {name} is assigned twice")

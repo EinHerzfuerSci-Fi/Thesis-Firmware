@@ -206,6 +206,7 @@ class ScriptedSensor:
     """Gives each capture a reading at the gain it was started with."""
 
     present = True
+    resets = 0
 
     def __init__(self, counts_at):
         self.counts_at = counts_at
@@ -213,6 +214,9 @@ class ScriptedSensor:
 
     def start(self, gain, atime, astep):
         self.started.append(gain)
+        return True
+
+    def wait_ready(self, exposure_ms, timeout_ms):
         return True
 
     def measure(self):

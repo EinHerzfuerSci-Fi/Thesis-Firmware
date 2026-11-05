@@ -3,8 +3,9 @@ One measurement cycle of the spectral sensor under the profile's illuminations.
 
 For every capture of the profile: queue its phases on the LED gate (gap in
 the dark, settle lit, delay dark), wait for the PIO's IRQ at the end of the
-delay, start the sensor, wait out its exposure, read, and wait for the LEDs
-to switch off before the next one. A gated capture's LEDs are already off
+delay, start the sensor, wait for its data (the exposure slept out, or the
+chip's INT edge where wired), read, and wait for the LEDs to switch off
+before the next one. A gated capture's LEDs are already off
 at the IRQ, so the sensor sees only what lingers after the pulse. A steady
 profile keeps the last capture's LEDs on until the next cycle begins. The
 result is the tcs3448 list of a data record. The gain of each capture comes
@@ -46,7 +47,8 @@ _ticks_diff = time.ticks_diff  # type: ignore[attr-defined]
 _sleep_ms = time.sleep_ms  # type: ignore[attr-defined]
 
 # Longest wait for the gate's IRQ beyond the end of the delay phase, and for
-# the sensor beyond its exposure. Both are generous: on a working device neither is hit.
+# the sensor's data-ready edge beyond its exposure and then again for a valid
+# reading. All generous: on a working device none is hit.
 SETTLE_TIMEOUT_MS = 50
 READ_TIMEOUT_MS = 100
 
@@ -118,8 +120,12 @@ class Cycle:
 
             dt = _ticks_diff(_ticks_ms(), start)
             gain_index = self.gains.gain(capture, dark)
+            resets = self.sensor.resets
             if not self.sensor.start(gain_index, capture.atime, capture.astep):
-                self._abort(f"{capture.ill}: sensor did not start")
+                if self.sensor.resets != resets:
+                    self._abort(f"{capture.ill}: sensor had reset, reconfigured")
+                else:
+                    self._abort(f"{capture.ill}: sensor did not start")
                 return None
 
             reading = self._read(capture.exposure_ms)
@@ -158,15 +164,18 @@ class Cycle:
 
     def _read(self, exposure_ms: float) -> dict | None:
         """
-        Waits out the exposure, then polls the sensor for its result.
+        Waits for the sensor to be ready, then polls it for its result.
+
+        The sensor waits out the exposure itself, or its INT edge where the
+        pin is wired (see TCS3448.wait_ready); the poll after it covers a
+        chip that is late or has no pin.
 
         :param exposure_ms: The capture's exposure
         :return: The reading, or None on timeout or bus failure
         :rtype: dict | None
         """
-        started = _ticks_ms()
-        deadline = _ticks_add(started, int(exposure_ms) + READ_TIMEOUT_MS)
-        _sleep_ms(int(exposure_ms))
+        self.sensor.wait_ready(exposure_ms, READ_TIMEOUT_MS)
+        deadline = _ticks_add(_ticks_ms(), READ_TIMEOUT_MS)
         while True:
             reading = self.sensor.measure()
             if reading is not None:

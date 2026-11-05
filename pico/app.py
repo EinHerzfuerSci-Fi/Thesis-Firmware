@@ -176,9 +176,10 @@ def _capture_failed(reason: str) -> None:
     """
     on_error of the capture cycle: one err record per aborted cycle.
 
-    A cycle aborts on a LED gate without settle IRQ or a sensor that stops
-    answering mid-capture. The sensor's absence after that is reported by
-    sample() through _report, so this is only the moment it happened.
+    A cycle aborts on a LED gate without settle IRQ, a sensor that stops
+    answering mid-capture, or one found reset since its configuration. The
+    sensor's absence after that is reported by sample() through _report, so
+    this is only the moment it happened.
 
     :param reason: What the cycle says failed
     :return: None
