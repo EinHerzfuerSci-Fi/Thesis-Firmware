@@ -1,3 +1,9 @@
+## v2.2.0 (2026-11-16)
+
+### Feat
+
+- fluor_long profile, fluor_blue's gated capture with the longest integration
+
 ## v2.1.0 (2026-11-05)
 
 ### Feat
