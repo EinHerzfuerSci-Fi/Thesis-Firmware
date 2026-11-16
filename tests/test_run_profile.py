@@ -136,6 +136,18 @@ class TestImage:
             step("blue", 500, 200, 5, 0),
         ]
 
+    def test_fluor_long_gates_one_long_blue_capture_after_a_matching_dark(self):
+        p = Profile.load("fluor_long")
+        assert p.sequence == ["dark", "blue"]
+        dark, blue = p.captures
+        assert blue.gated
+        assert (dark.gain, dark.atime, dark.astep) == (blue.gain, blue.atime, blue.astep)
+        assert blue.exposure_ms == pytest.approx(1926.6, abs=1)
+        assert p.cfg()["capture"]["captures"] == [
+            step("dark", 500, 0, 0, 0),
+            step("blue", 500, 200, 5, 0),
+        ]
+
 
 class TestLoading:
     def test_defaults_come_from_the_config(self):
@@ -426,6 +438,7 @@ class TestInfoProfiles:
                 "dimmed",
                 "fast",
                 "fluor_blue",
+                "fluor_long",
                 "standard",
                 "test_blue",
                 "test_dark",

@@ -251,6 +251,44 @@ PROFILES = {
             },
         ],
     },
+    # fluor_blue's gated capture with the longest integration the sensor
+    # takes, as test_nir_long does for the NIR: the same 200 ms blue pulse and
+    # 5 ms delay, then 30 x 7700 steps are 642 ms per SMUX cycle, 1927 ms
+    # exposure in the 18 channel mode, 3.85 times the counts of an
+    # astep 1999 capture at the same gain, for the weak tail of the delayed
+    # fluorescence. No prompt capture: at this gain and integration the blue
+    # LED itself would clip every channel. The dark has the gated capture's
+    # gain and integration, so it subtracts without a ratio; the step product
+    # is above the 65535 count full scale, so a channel that sees real light
+    # clips and sets sat. The cycle takes 5.06 s with both gaps, over the
+    # 5 s of the other profiles, hence the 10 s interval; the gated capture
+    # ends the cycle, so the LED is not steady.
+    "fluor_long": {
+        "sample_interval_s": 10,
+        "pwm_hz": 10000,
+        "gap_ms": 500,
+        "settle_ms": 200,
+        "on_ms": 200,
+        "gain_control": {"mode": "fixed", "stages": None},
+        "captures": [
+            {
+                "ill": "dark",
+                "led": {"nir": 0.0, "blue": 0.0, "vis": 0.0},
+                "gain": 11,
+                "atime": 29,
+                "astep": 7699,
+            },
+            {
+                "ill": "blue",
+                "led": {"nir": 0.0, "blue": 1.0, "vis": 0.0},
+                "gain": 11,
+                "atime": 29,
+                "astep": 7699,
+                "delay_ms": 5,
+                "on_ms": 0,
+            },
+        ],
+    },
     # What arrives under the blue LED, at standard's blue settings. The dark
     # capture every profile needs comes first, the stray light to subtract.
     # steady: the blue LED stays on between cycles, off only for the dark
