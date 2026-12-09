@@ -215,7 +215,8 @@ submodule: `git submodule update --init`.
 | `pico/lib/` | Vendored third-party libraries only, never edited | yes |
 | `configs/devices/` | Per-device overrides, one file per Pico, copied to `/devices.py` | as `/devices.py` |
 | `configs/secrets_example.json` | Format of `/secrets.json` | no |
-| `tools/` | Host tools: `prepare.py`, `build_fw.py`, `flash.py`, `check_devices.py`, `get_device_id.py` | no |
+| `tools/` | Host tools: `prepare.py`, `build_fw.py`, `flash.py`, `check_devices.py`, `get_device_id.py`, `profiles_tex.py` (run profiles as LaTeX tables for the thesis) | no |
+| `latex/` | Generated LaTeX for the thesis appendix (`messprofile.tex`) | no |
 | `boards/THESIS_PICO2_W/` | Production board: stock Pico 2 W with double floats | in the image |
 | `manifest.py` | What the production image freezes | in the image |
 | `build/` | Built images with their records, not versioned | no |
