@@ -314,3 +314,27 @@ def test_manifest_freezes_every_module_app_imports():
     expected = {p.name for p in pico.glob("*.py")} - {"main.py", "devices.py"}
     expected |= {p.name for p in pico.iterdir() if (p / "__init__.py").exists()}
     assert frozen == expected | {"version.py"}
+
+
+# ---------------------------------------------------------------------
+# profiles_tex.py
+# ---------------------------------------------------------------------
+
+profiles_tex = _load("profiles_tex")
+
+
+def test_profiles_tex_one_table_per_profile():
+    import profiles
+
+    tex = profiles_tex.render()
+    assert tex.count(r"\begin{table}") == len(profiles.PROFILES)
+    for name in profiles.PROFILES:
+        assert "tab:profil-" + name.replace("_", "-") in tex
+    # standard: NIR at 29/3999 is 333.6 ms per SMUX cycle, three cycles.
+    assert r"NIR & 100\,\% & 16$\times$ & 29/3999 & 333{,}6 & 1000{,}8" in tex
+
+
+def test_profiles_tex_number_format():
+    assert profiles_tex._num(0.125 * 100) == "12{,}5"
+    assert profiles_tex._num(50.0, strip=False) == "50{,}0"
+    assert profiles_tex._gain(11) == r"1024$\times$"
